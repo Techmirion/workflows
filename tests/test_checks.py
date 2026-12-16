@@ -241,3 +241,79 @@ def test_hand_written_merge_and_body_warn_on_push(repo):
     text = "\n".join(checks.push_problems({"before": before, "after": sha(repo)}, cwd=repo))
     assert "merge commit" in text and "Merge #35" in text
     assert "body (1 line)" in text
+
+
+# --- agent identities, branches and PR authors (git.md 5, owner's decision of 16 Dec 2026) ----
+
+AGENT = {"GIT_AUTHOR_NAME": "Claude", "GIT_AUTHOR_EMAIL": "noreply@anthropic.com"}
+
+
+def test_trailer_problems_refuse_an_agent_as_author_or_committer(repo):
+    base = sha(repo)
+    git(repo, "commit", "-q", "--allow-empty", "--no-verify", "-m", "chore(x): by the agent", env=AGENT)
+    a = sha(repo)
+    git(repo, "commit", "-q", "--allow-empty", "--no-verify", "-m", "chore(x): committed by the operator",
+        env={"GIT_COMMITTER_NAME": "Claude (operator S2946)", "GIT_COMMITTER_EMAIL": "fotis@example.org"})
+    c = sha(repo)
+    problems = checks.trailer_problems(f"{base}..{c}", cwd=repo)
+    assert len(problems) == 2
+    assert any(a[:7] in p and "the author is `Claude <noreply@anthropic.com>`" in p for p in problems)
+    assert any(c[:7] in p and "the committer is `Claude (operator S2946)" in p for p in problems)
+
+
+def test_trailer_problems_refuse_our_own_agents_too(repo):
+    base = sha(repo)
+    git(repo, "commit", "-q", "--allow-empty", "--no-verify", "-m", "chore(x): one", "-m", "Generated with Omicron")
+    git(repo, "commit", "-q", "--allow-empty", "--no-verify", "-m", "chore(x): two",
+        env={"GIT_AUTHOR_NAME": "Giannis / Ypsilon", "GIT_AUTHOR_EMAIL": "giannis@example.org"})
+    assert len(checks.trailer_problems(f"{base}..{sha(repo)}", cwd=repo)) == 2
+
+
+def test_trailer_problems_pass_people_bots_and_product_names(repo):
+    base = sha(repo)
+    git(repo, "commit", "-q", "--allow-empty", "--no-verify", "-m", "feat(m22): training omicron")
+    git(repo, "commit", "-q", "--allow-empty", "--no-verify", "-m", "fix(gw): add the X-Omicron-Priority header")
+    git(repo, "commit", "-q", "--allow-empty", "--no-verify", "-m", "chore(deps): bump omicron-evals",
+        env={"GIT_AUTHOR_NAME": "dependabot[bot]", "GIT_AUTHOR_EMAIL": "49699333+dependabot[bot]@users.noreply.github.com"})
+    git(repo, "commit", "-q", "--allow-empty", "--no-verify", "-m", "chore(release): v1.2.3",
+        env={"GIT_AUTHOR_NAME": "Techmirion release", "GIT_AUTHOR_EMAIL": "releases@techmirion.com",
+             "GIT_COMMITTER_NAME": "Launchpad Acceptance", "GIT_COMMITTER_EMAIL": "lp@techmirion.com"})
+    assert checks.trailer_problems(f"{base}..{sha(repo)}", cwd=repo) == []
+
+
+def test_trailer_problems_check_the_tagger_and_tag_message(repo):
+    base = sha(repo)
+    git(repo, "commit", "-q", "--allow-empty", "--no-verify", "-m", "chore(x): one")
+    head = sha(repo)
+    git(repo, "tag", "-a", "v1.0.0", "-m", "v1.0.0", env={"GIT_COMMITTER_NAME": "Claude", "GIT_COMMITTER_EMAIL": "c@example.org"})
+    git(repo, "tag", "-a", "v1.0.1", "-m", "v1.0.1\n\nGenerated with Omicron")
+    git(repo, "tag", "v1.0.2")  # lightweight: no tagger
+    git(repo, "tag", "-a", "v1.0.3", "-m", "the omicron-demos release")
+    problems = checks.trailer_problems(f"{base}..{head}", cwd=repo)
+    assert len(problems) == 2
+    assert any(p.startswith("tag v1.0.0: the tagger is `Claude") for p in problems)
+    assert any(p.startswith("tag v1.0.1: the tag message names the agent") for p in problems)
+
+
+def test_pr_from_an_agent_branch_or_account_fails(repo):
+    base = sha(repo)
+    git(repo, "checkout", "-q", "-b", "claude/fix-login-a1b2c")
+    git(repo, "commit", "-q", "--allow-empty", "--no-verify", "-m", "fix(auth): redirect (#34)")
+    head = sha(repo)
+    problems = checks.event_trailer_problems(
+        "pull_request", pr_event(repo, base, head, head="claude/fix-login-a1b2c"), cwd=repo)
+    assert len(problems) == 1 and "starts with `claude/`" in problems[0]
+    problems = checks.event_trailer_problems("pull_request", pr_event(repo, base, head, user="Copilot"), cwd=repo)
+    assert len(problems) == 1 and "the PR's author is `Copilot`" in problems[0]
+    ok = pr_event(repo, base, head, head="feat/m22-training-omicron", user="dependabot[bot]")
+    assert checks.event_trailer_problems("pull_request", ok, cwd=repo) == []
+    push = {"ref": "refs/heads/codex/add-tests", "before": gitutil.ZERO_SHA, "after": head}
+    assert "starts with `codex/`" in checks.event_trailer_problems("push", push, cwd=repo)[0]
+
+
+def test_commits_carry_the_committer(repo):
+    git(repo, "commit", "-q", "--allow-empty", "--no-verify", "-m", "chore(x): one",
+        env={"GIT_COMMITTER_NAME": "Some One", "GIT_COMMITTER_EMAIL": "one@example.org"})
+    (c,) = gitutil.commits(sha(repo), cwd=repo)
+    assert (c["committer"], c["committer_email"]) == ("Some One", "one@example.org")
+    assert c["author"] == "Test Person"

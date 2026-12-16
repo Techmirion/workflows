@@ -8,6 +8,11 @@
   closing keyword (`Fixes #N`): a commit does not finish an issue, the release does.
 - Refuses a `Co-Authored-By:` trailer, and any line that names the agent that did
   the work (`Claude-Session:`, "Generated with …"), in every commit: merges and reverts too.
+  No agent is exempt, ours (Omicron, Ypsilon, Omega) included.
+- Refuses a commit whose author or committer is an agent or an operator session
+  (`Claude`, `Claude (S3576)`, `… <…@anthropic.com>`): `user.name`/`user.email`, `--author`
+  and GIT_AUTHOR_*/GIT_COMMITTER_* all count (git resolves them; `git var` reads the result).
+- Refuses a commit on a branch named for an agent or a session (`claude/…`, `codex/…`).
 - `git config techmirion.hooks warn` turns every refusal into a warning: the
   commit is kept and `tm.py doctor --fix` (or the team skill) fixes it before the push.
 - Refuses a body: a commit is one line, the why goes in the PR.
@@ -36,6 +41,17 @@ def comment_char():
     return c if c and c != "auto" else "#"
 
 
+def identity_problems():
+    """The author and committer this commit will get, as git resolves them (config, --author,
+    GIT_AUTHOR_* and GIT_COMMITTER_*), checked with fmt.check_author."""
+    problems = []
+    for var, what in (("GIT_AUTHOR_IDENT", "the author"), ("GIT_COMMITTER_IDENT", "the committer")):
+        ident = git("var", var) or ""
+        name, email = fmt.parse_ident(ident.rsplit(">", 1)[0] + ">" if ">" in ident else ident)
+        problems += fmt.check_author(name, email, what=what)
+    return problems
+
+
 def refuse(problems, show_format):
     warn_only = (git("config", "techmirion.hooks") or "").lower() == "warn"
     if warn_only:
@@ -50,7 +66,7 @@ def refuse(problems, show_format):
             "  example: fix(auth): redirect after login (#34)\n"
         )
     if warn_only:
-        sys.stderr.write("  fix it before you push: `tm.py doctor --fix` rewords unpushed commits; CI still fails on Co-Authored-By and agent lines\n")
+        sys.stderr.write("  fix it before you push: `tm.py doctor --fix` rewords unpushed commits; CI still fails on Co-Authored-By, agent lines and agent identities\n")
         return 0
     sys.stderr.write(
         "  your message is kept in .git/COMMIT_EDITMSG; edit it with: git commit -e -F .git/COMMIT_EDITMSG\n"
@@ -67,7 +83,8 @@ def main(argv):
     with open(path, encoding="utf-8") as f:
         text = f.read()
     msg = "\n".join(fmt.message_lines(text, cc))
-    coauthor = fmt.check_no_coauthor(msg) + fmt.check_no_agent(msg)
+    coauthor = fmt.check_no_coauthor(msg) + fmt.check_no_agent(msg) + identity_problems()
+    coauthor += fmt.check_branch_agent(git("symbolic-ref", "--quiet", "--short", "HEAD") or "")
     if os.path.exists(os.path.join(gd, "MERGE_HEAD")):
         problems = fmt.check_merge_subject(fmt.subject_of(text, cc))
         if not problems and not coauthor:

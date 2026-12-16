@@ -19,9 +19,12 @@ Owner and deputy: [`.github/CODEOWNERS`](.github/CODEOWNERS).
   web interface.
 - Agents: the team skill `techmirion-standards` (on the boxes:
   `/shared/skills/skills/techmirion-standards/SKILL.md`). Run its doctor before every push
-  and fix what it reports (`ai-guardrails.md` section 8). Nothing in git names an outside
-  agent that did the work (our own Omicron, Ypsilon and Omega may be named): no `Co-Authored-By:`, `Claude-Session:` or "Generated with …" in a
-  commit, and no agent line in a PR title, body or merge (`git.md` section 5).
+  and fix what it reports (`ai-guardrails.md` section 8). Agents work in the person's name:
+  nothing in git or on GitHub names an agent or is authored by one, our own Omicron, Ypsilon
+  and Omega included. No `Co-Authored-By:`, `Claude-Session:`, "Generated with …" or session
+  link in a commit, a tag, a PR, an issue, a comment, a review or release notes; no agent as
+  author or committer; no `claude/…`-style branch (`git.md` section 5). `.claude/settings.json`
+  and its hook enforce it for Claude Code.
 
 ## Commands
 

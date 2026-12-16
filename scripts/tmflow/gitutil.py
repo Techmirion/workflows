@@ -62,19 +62,34 @@ def current_branch(cwd: str | None = None) -> str | None:
 
 
 def commits(rng: str, cwd: str | None = None) -> list[dict]:
-    """Commits in a range (`a..b`, or a single sha), newest first, with parents and author."""
-    fmt = "%H%x1f%P%x1f%an%x1f%ae%x1f%s%x1f%b%x1e"
+    """Commits in a range (`a..b`, or a single sha), newest first, with parents, author and committer."""
+    fmt = "%H%x1f%P%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%s%x1f%b%x1e"
     out = git("log", f"--format={fmt}", rng, cwd=cwd) if ".." in rng else git("log", "-1", f"--format={fmt}", rng, cwd=cwd)
     result = []
     for rec in out.split("\x1e"):
         rec = rec.strip("\n")
         if not rec:
             continue
-        sha, parents, an, ae, subject, body = rec.split("\x1f")
+        sha, parents, an, ae, cn, ce, subject, body = rec.split("\x1f", 7)
         result.append({
-            "sha": sha, "parents": parents.split(), "author": an, "email": ae, "subject": subject,
-            "body": body.strip(),
+            "sha": sha, "parents": parents.split(), "author": an, "email": ae,
+            "committer": cn, "committer_email": ce, "subject": subject, "body": body.strip(),
         })
+    return result
+
+
+def annotated_tags_at(sha: str, cwd: str | None = None) -> list[dict]:
+    """The annotated tags that point at a commit: name, tagger name and email, message."""
+    out = git("for-each-ref", "--points-at", sha, "--format=%(objecttype)%1f%(refname:short)%1f%(taggername)"
+              "%1f%(taggeremail:trim)%1f%(contents)%1e", "refs/tags", cwd=cwd)
+    result = []
+    for rec in out.split("\x1e"):
+        rec = rec.strip("\n")
+        if not rec:
+            continue
+        kind, name, tn, te, contents = rec.split("\x1f", 4)
+        if kind == "tag":
+            result.append({"name": name, "tagger": tn, "tagger_email": te.strip("<>"), "message": contents})
     return result
 
 

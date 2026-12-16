@@ -8,7 +8,7 @@ import yaml
 from conftest import ROOT
 from tmflow import fmt, labels
 
-REUSABLE = ["checks", "checks-packages", "assign-reviewers", "cleanup", "release-pr", "release", "sync-dev"]
+REUSABLE = ["checks", "checks-packages", "assign-reviewers", "cleanup", "release-pr", "release", "sync-dev", "sanitize"]
 WF = ROOT / ".github" / "workflows"
 TPL = ROOT / "templates" / ".github" / "workflows"
 ALL = sorted(WF.glob("*.yml")) + sorted(TPL.glob("*.yml"))
@@ -73,8 +73,9 @@ def test_no_secrets_inherit_and_no_default_token_for_writes(path):
     for job in doc["jobs"].values():
         perms = job.get("permissions") or {}
         if isinstance(perms, dict) and perms.get("contents") == "write":
-            # only cleanup deletes branches with the job token; tags, PRs and dev use the App
-            assert "cleanup" in path.name, path
+            # only cleanup deletes branches with the job token; tags, PRs and dev use the App.
+            # sanitize edits release notes, which GitHub allows only with contents: write.
+            assert "cleanup" in path.name or "sanitize" in path.name, path
 
 
 def test_writes_go_through_the_automation_app():
@@ -182,7 +183,8 @@ def test_pre_commit_files():
 
 def test_gitignore_template_covers_section_11():
     lines = set((ROOT / "templates" / "gitignore").read_text().splitlines())
-    for must in (".env", ".env.*", "*.key", ".venv/", "node_modules/", "dist/", ".omicron/", ".claude/", "*.bak"):
+    for must in (".env", ".env.*", "*.key", ".venv/", "node_modules/", "dist/", ".omicron/", ".claude/*", "*.bak",
+                 "!.claude/", "!.claude/settings.json", "!.claude/hooks/"):
         assert must in lines, must
 
 
@@ -223,3 +225,44 @@ def test_checks_packages_is_checks_plus_the_package_token():
     doc = load(WF / "checks-packages.yml")
     job = doc["jobs"]["checks"]
     assert doc["permissions"] == job["permissions"] == {"contents": "read", "packages": "read"}
+
+
+# --- sanitize (git.md 5: no agent attribution) --------------------------------
+
+def test_sanitize_triggers_and_permissions():
+    tpl = load(TPL / "sanitize.yml")
+    assert on(tpl) == {
+        "pull_request": {"types": ["opened", "edited"]},
+        "issues": {"types": ["opened", "edited"]},
+        "issue_comment": {"types": ["created", "edited"]},
+        "pull_request_review": {"types": ["submitted", "edited"]},
+        "pull_request_review_comment": {"types": ["created", "edited"]},
+        "release": {"types": ["published", "edited"]},
+    }
+    assert tpl["permissions"] == {}
+    assert tpl["concurrency"]["cancel-in-progress"] is False
+    assert on(load(WF / "self-sanitize.yml")) == on(tpl)
+    wf = load(WF / "sanitize.yml")
+    assert wf["permissions"] == {}
+    jobs = wf["jobs"]
+    assert jobs["text"]["permissions"] == {"contents": "read", "issues": "write", "pull-requests": "write"}
+    assert jobs["release-notes"]["permissions"] == {"contents": "write"}
+    for job in jobs.values():
+        # never on its own edit, and never the code of a PR: only the shared scripts are checked out
+        assert "github.actor != 'github-actions[bot]'" in job["if"]
+        checkouts = [st for st in job["steps"] if st.get("uses", "").startswith("actions/checkout@")]
+        assert len(checkouts) == 1 and checkouts[0]["with"]["repository"] == "${{ inputs.workflows-repo }}"
+        assert checkouts[0]["with"]["persist-credentials"] is False
+        run = job["steps"][-1]
+        assert "tm.py sanitize" in run["run"] and run["env"]["GH_TOKEN"] == "${{ github.token }}"
+    assert "github.event_name != 'release'" in jobs["text"]["if"]
+    assert "github.event_name == 'release'" in jobs["release-notes"]["if"]
+
+
+def test_no_third_party_actions_in_sanitize():
+    for path in (WF / "sanitize.yml", TPL / "sanitize.yml", WF / "self-sanitize.yml"):
+        for line in path.read_text().splitlines():
+            m = USES_RE.match(line)
+            if m:
+                ref = m.group("ref")
+                assert ref.startswith(("actions/checkout@", "Techmirion/workflows/", "./")), line

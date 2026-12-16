@@ -1,0 +1,36 @@
+# This repo's own sanitize run (see sanitize.yml).
+name: self-sanitize
+
+on:
+  pull_request:
+    types: [opened, edited]
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created, edited]
+  pull_request_review:
+    types: [submitted, edited]
+  pull_request_review_comment:
+    types: [created, edited]
+  release:
+    types: [published, edited]
+
+permissions: {}
+
+concurrency:
+  # One run at a time per piece of text; none is cancelled, each reads the text as it is now.
+  group: >-
+    sanitize-${{ github.event_name }}-${{ github.event.comment.id || github.event.review.id
+    || github.event.release.id || github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  sanitize:
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    uses: ./.github/workflows/sanitize.yml
+    with:
+      workflows-repo: ${{ github.repository }}
+      workflows-ref: ${{ github.sha }}

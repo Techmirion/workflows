@@ -19,5 +19,6 @@ shellcheck -s sh scripts/*.sh hooks/pre-commit
 
 echo "== python"
 python3 -m compileall -q scripts >/dev/null
-python3 -c 'import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' hooks/prepare-commit-msg hooks/commit-msg
+python3 -c 'import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' hooks/prepare-commit-msg hooks/commit-msg \
+  templates/claude/hooks/no-agent-attribution.py
 echo "lint: all passed"
