@@ -4,7 +4,8 @@
 # so this is a file of its own: checks.yml stays as it is for every other caller. Keep the two in
 # step (a test compares them). Tests, lint, gitleaks and the format checks (git.md 6 and 14).
 # Callers run it on every PR into dev or main and on every push to dev and main.
-# Tests, lint, gitleaks, a Co-Authored-By trailer and a line naming the agent fail the check;
+# Tests, lint, gitleaks and attribution (a Co-Authored-By trailer, a line naming the agent, an agent
+# as author, committer or tagger, a branch or PR under an agent's name) fail the check;
 # the format checks only warn.
 name: checks
 
@@ -133,7 +134,7 @@ jobs:
           python3 wf/scripts/tm.py secret-scan --event "$GITHUB_EVENT_PATH" --event-name "$GITHUB_EVENT_NAME" \
             --gitleaks "$RUNNER_TEMP/bin/gitleaks" --source repo
 
-      - name: Trailers and agent lines (Co-Authored-By, Claude-Session, Generated with … fail the check)
+      - name: Attribution (Co-Authored-By, agent lines, agent authors, committers and taggers fail the check)
         if: ${{ !cancelled() }}
         run: >-
           python3 wf/scripts/tm.py check-trailers --event "$GITHUB_EVENT_PATH"

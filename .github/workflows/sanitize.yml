@@ -1,0 +1,85 @@
+# Reusable workflow: remove agent attribution from text already posted on GitHub: a PR
+# body, an issue, a comment, a review, a review comment or release notes (git.md 5,
+# ai-guardrails.md 3). Attribution is a whole line: a "Generated with …" sign-off, a session
+# or thread link, a `…-by:` trailer or AI line that names an agent (ours included). A mention
+# of a product (omicron-evals, the X-Omicron-Priority header) is left alone. The detection is
+# fmt.py's, the same as the git hooks and the checks.
+#
+# On the free plan nothing can refuse such text before it is posted, so this is the fix after
+# the fact: it reads the text as it is now, and edits it only when a line was removed.
+# No loop: the removal is idempotent (the `edited` event of our own edit finds nothing), an
+# edit made with the job's GITHUB_TOKEN starts no workflow run, and events sent by
+# github-actions[bot] are skipped here and again in the script.
+# It never checks out or runs the code of a PR: only the shared scripts.
+name: sanitize
+
+on:
+  workflow_call:
+    inputs:
+      workflows-repo:
+        description: The repo holding the shared scripts.
+        type: string
+        default: Techmirion/workflows
+      workflows-ref:
+        description: Ref of the shared scripts. Keep it equal to the ref in the caller's `uses:` line.
+        type: string
+        default: v1
+      runs-on:
+        description: Runner label.
+        type: string
+        default: ubuntu-24.04
+
+permissions: {}
+
+jobs:
+  text:
+    name: sanitize
+    if: github.event_name != 'release' && github.actor != 'github-actions[bot]'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Check out the shared automation
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.workflows-repo }}
+          ref: ${{ inputs.workflows-ref }}
+          path: wf
+          persist-credentials: false
+
+      - name: Remove agent attribution lines (edits only when one is found)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: >-
+          python3 wf/scripts/tm.py sanitize --event "$GITHUB_EVENT_PATH"
+          --event-name "$GITHUB_EVENT_NAME" --repo "$REPO"
+
+  release-notes:
+    # Editing a release needs contents: write (GitHub has no narrower permission for it), so
+    # release notes get their own job and nothing else runs with it.
+    name: sanitize release notes
+    if: github.event_name == 'release' && github.actor != 'github-actions[bot]'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the shared automation
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.workflows-repo }}
+          ref: ${{ inputs.workflows-ref }}
+          path: wf
+          persist-credentials: false
+
+      - name: Remove agent attribution lines (edits only when one is found)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: >-
+          python3 wf/scripts/tm.py sanitize --event "$GITHUB_EVENT_PATH"
+          --event-name "$GITHUB_EVENT_NAME" --repo "$REPO"

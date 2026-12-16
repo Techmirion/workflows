@@ -11,7 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import checks, fmt, gitutil, labels, releaselib, repoinit, reviewers
+from . import checks, fmt, gitutil, labels, releaselib, repoinit, reviewers, sanitize
 from .forge import ForgeError, make_forge
 
 
@@ -93,8 +93,9 @@ def cmd_check_format(a):
 
 
 def cmd_check_trailers(a):
-    """Fails on a `Co-Authored-By:` trailer or a line that names the agent (git.md 5): blocking,
-    unlike the format checks."""
+    """Fails on attribution (git.md 5): a `Co-Authored-By:` trailer or a line that names the agent,
+    an agent or operator as author, committer or tagger, a branch or PR under an agent's name.
+    Blocking, unlike the format checks."""
     try:
         if a.range:
             problems = checks.trailer_problems(a.range, cwd=a.git_dir)
@@ -112,8 +113,33 @@ def cmd_check_trailers(a):
         else:
             print(f"error: {p}")
     if not problems:
-        print("trailers: no Co-Authored-By, no agent named")
+        print("trailers: no Co-Authored-By, no agent named, no agent as author, committer or tagger")
     return 1 if problems else 0
+
+
+def cmd_sanitize(a):
+    """Remove agent attribution lines from the text of one GitHub event (the `sanitize` workflow)."""
+    try:
+        res = sanitize.sanitize_event(a.event_name, _event(a.event), a.repo, dry_run=a.dry_run)
+    except (sanitize.ApiError, KeyError, ValueError) as e:
+        _emit("error", f"sanitize could not run: {type(e).__name__}: {e}")
+        return 1
+    if res["status"] == "denied":
+        _emit("warning", f"{res['what']}: has {len(res['removed']) or 'maybe some'} agent line(s), but this token may not "
+              f"edit it ({res.get('error')}); the person who posted it removes them")
+    lines = [f"sanitize: {res['what']}: {res['status']}"] + [f"- removed: `{r[:100]}`" for r in res["removed"]]
+    _summary("\n".join(lines))
+    return 0
+
+
+def cmd_strip_attribution(a):
+    """Print a file (or stdin) without its agent lines; exit 1 if any was removed."""
+    text = sys.stdin.read() if a.file in (None, "-") else Path(a.file).read_text(encoding="utf-8")
+    new, removed = fmt.strip_attribution(text)
+    sys.stdout.write(new)
+    for r in removed:
+        print(f"removed: {r}", file=sys.stderr)
+    return 1 if removed else 0
 
 
 def cmd_secret_scan(a):
@@ -379,12 +405,23 @@ def main(argv=None) -> int:
     sp.add_argument("--git-dir", default=".")
     sp.set_defaults(fn=cmd_check_format)
 
-    sp = sub.add_parser("check-trailers", help="refuse Co-Authored-By trailers and lines naming the agent in a range or a GitHub event (blocking)")
+    sp = sub.add_parser("check-trailers", help="refuse Co-Authored-By trailers, lines naming the agent and agent identities (author, committer, tagger) in a range or a GitHub event (blocking)")
     sp.add_argument("range", nargs="?", help="a git range such as origin/dev..HEAD")
     sp.add_argument("--event")
     sp.add_argument("--event-name")
     sp.add_argument("--git-dir", default=".")
     sp.set_defaults(fn=cmd_check_trailers)
+
+    sp = sub.add_parser("sanitize", help="CI: remove agent attribution lines from a PR, issue, comment, review or release")
+    sp.add_argument("--event", required=True)
+    sp.add_argument("--event-name", required=True)
+    sp.add_argument("--repo", required=True, help="owner/name")
+    sp.add_argument("--dry-run", action="store_true", help="say what would be removed, edit nothing")
+    sp.set_defaults(fn=cmd_sanitize)
+
+    sp = sub.add_parser("strip-attribution", help="print a text without its agent lines (exit 1 if any was removed)")
+    sp.add_argument("file", nargs="?", help="the file (default: stdin)")
+    sp.set_defaults(fn=cmd_strip_attribution)
 
     sp = sub.add_parser("secret-scan", help="CI: gitleaks over the commits of a GitHub event")
     sp.add_argument("--event")

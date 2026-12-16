@@ -71,24 +71,85 @@ CLOSING_RE = re.compile(
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 #: A `Co-Authored-By:` trailer, in any case. Commits never carry one (git.md 5).
 COAUTHOR_RE = re.compile(r"^[ \t]*co-authored-by[ \t]*:.*$", re.I | re.M)
-#: A line that names an outside agent that did the work: an assistant's sign-off or session
-#: link, or the old PR checklist box, ticked. Nothing in git names one (git.md 5,
-#: ai-guardrails.md 3). Our own agents (`OUR_AGENTS`) are the exception.
+#: Every AI agent is named in git no more than any other: outside assistants and our own
+#: models alike (owner's decision of 16 Dec 2026, git.md 5, ai-guardrails.md 3). Our models
+#: Omicron, Ypsilon and Omega used to be an exception; they are not any more. They are also
+#: product names (the repos omicron-demos and omicron-evals, a branch feat/m22-training-omicron,
+#: an `X-Omicron-Priority` header), so only an ATTRIBUTION is refused: a sign-off line, a
+#: session link, a `…-by:` trailer or an author identity that names an agent. A mention is fine.
+TEAM_AGENTS = ("Omicron", "Ypsilon", "Omega")
+#: The agent names an attribution line is looked for with (lowercase regex pieces).
+_AGENT_ALT = (
+    r"claude(?:[ \t-]code)?|codex(?:[ \t-]cli)?|copilot|chatgpt|gpt-?[0-9][\w.-]*|openai|cursor|gemini"
+    r"|aider|devin|windsurf|codeium|tabnine|pi|omicron|ypsilon|omega"
+)
+#: One agent as a sign-off writes it: `Claude`, `[Claude Code](https://…)`, `Claude Opus 4.5`, `Omicron v2`.
+_AGENT_REF = (
+    rf"\[?(?:{_AGENT_ALT})"
+    r"(?:[ \t]+(?:code|cli|agent|opus|sonnet|haiku|pro|flash|ultra|mini|v?[0-9][\w.]*))*"
+    r"\]?(?:\([^)\s]*\))?"
+)
+#: Several agents in one sign-off: `Claude/pi`, `Omicron and Claude`, `Codex + Copilot`.
+_AGENT_LIST = rf"{_AGENT_REF}(?:[ \t]*(?:/|,|&|\+|and)[ \t]*{_AGENT_REF})*"
+#: Session, thread and task links of the assistants and of our own harness.
+_SESSION_URL = (
+    r"https?://(?:claude\.ai/(?:code|chat|share)/\S*|chatgpt\.com/(?:codex|share|c)/\S*"
+    r"|[\w.-]*techmirion\.com/harness/\S*|[\w.-]*forthought\.gr/harness/\S*)"
+)
+#: A line that attributes the work to an agent. Always a whole line, so a mention of a product
+#: inside a sentence ("the X-Omicron-Priority header", "written with Omicron's tokenizer in mind")
+#: is never one.
 AGENT_LINE_RE = re.compile(
     r"^[ \t]*(?:"
-    r"claude-session[ \t]*:.*"
-    r"|<?https?://claude\.ai/code/session_\S*"
-    r"|(?:🤖[ \t]*)?(?:generated|written|created|made) (?:with|by|using) \[?"
-    r"(?:claude|pi|codex|copilot|chatgpt|cursor|gemini|aider)\b.*"
+    # sign-off: `🤖 Generated with [Claude Code](…)`, `Drafted by Omicron.`, `done with Claude/pi`
+    r"(?:[-*+>][ \t]+)*(?:[*_]{1,2})?(?:🤖[ \t]*)?"
+    r"(?:this (?:pr|pull request|change|commit|issue|comment|review|release) (?:was|is)[ \t]+)?"
+    r"(?:generated|written|created|made|drafted|authored|produced|done|co-authored|assisted|prepared)"
+    r"[ \t]+(?:with|by|using|via|through|with the help of|with help from)[ \t]+"
+    rf"{_AGENT_LIST}[*_]*[ \t]*(?:[.!:;,(—–-].*)?"
+    # a session trailer: `Claude-Session: …`, `Omicron-Thread: …`, `Agent session: …`
+    rf"|(?:{_AGENT_ALT}|agent|ai)[ \t-](?:session|thread|task|run|conversation)(?:[ \t-]?(?:id|url|link))?[ \t]*:.*"
+    # a session link alone on its line, bare, labelled or as a markdown link
+    rf"|(?:[\w -]{{0,24}}:[ \t]*)?(?:\[[^\]]*\]\()?<?{_SESSION_URL}>?\)?[ \t]*"
+    # an AI line: `AI: Omicron drafted it`, `Assistant: Claude Code`
+    rf"|(?:[-*+][ \t]+)?(?:ai|agent|assistant|ai assistant|ai-assisted|ai assistance)[ \t]*:[ \t]*{_AGENT_REF}\b.*"
+    # the old PR checklist box, ticked
     r"|[-*][ \t]+\[[xX]\][ \t]+an ai assistant did part of this work\b.*"
     r")$",
     re.I | re.M,
 )
-#: Our own agents: they may be named in git (git.md 5). A `Co-Authored-By:` trailer is still refused.
-OUR_AGENTS = ("Omicron", "Ypsilon", "Omega")
-OUR_AGENTS_RE = re.compile(r"\b(?:" + "|".join(OUR_AGENTS) + r")\b", re.I)
-#: Outside assistants: a line that names one of these is never one of ours.
-OUTSIDE_AGENT_RE = re.compile(r"\b(?:claude|pi|codex|copilot|chatgpt|cursor|gemini|aider)\b", re.I)
+#: A `…-by:` trailer (`Co-Authored-By:`, `Signed-off-by:`, `Assisted-by:`, `Reviewed-by:` …).
+#: It is an agent line when the identity it names is an agent's (`check_author`).
+BY_TRAILER_RE = re.compile(r"^[ \t]*(?P<key>[A-Za-z][\w-]*-by)[ \t]*:[ \t]*(?P<value>.*?)[ \t]*$", re.I)
+
+#: Identities that may author, commit or tag: the ordinary bots (no AI behind them).
+ALLOWED_IDENTITIES = ("dependabot[bot]", "github-actions[bot]", "techmirion-automation[bot]",
+                      "Techmirion release", "Launchpad Acceptance")
+#: Words that make a name or an email an agent's or an operator session's. Not `pi`, `ai` or
+#: `devin` as words (people are called that): those count only as the whole name, or in a bot.
+AGENT_WORDS = frozenset({
+    "claude", "anthropic", "codex", "copilot", "chatgpt", "gpt", "openai", "cursor", "gemini", "aider",
+    "windsurf", "codeium", "tabnine", "omicron", "ypsilon", "omega", "operator",
+})
+AGENT_WHOLE_NAMES = frozenset({
+    "pi", "ai", "agent", "assistant", "bot", "llm", "ai agent", "ai assistant", "claude code", "fable",
+})
+#: Extra words that make a `…[bot]` an AI one (`devin-ai-integration[bot]`, `copilot-swe-agent[bot]`).
+AI_BOT_WORDS = frozenset({"ai", "agent", "llm", "devin", "swe", "pi"})
+#: An operator session's number: `Claude (S3576)`, `operator S2946`, `fable-s767`.
+SESSION_WORD_RE = re.compile(r"^s[0-9]{3,5}$")
+AGENT_EMAIL_DOMAIN_RE = re.compile(
+    r"@(?:[\w-]+\.)*(?:anthropic\.com|claude\.ai|openai\.com|chatgpt\.com|cursor\.(?:com|sh)|githubcopilot\.com"
+    r"|codeium\.com|windsurf\.com|devin\.ai|cognition\.ai)$",
+    re.I,
+)
+IDENT_RE = re.compile(r"^(?P<name>.*?)[ \t]*<(?P<email>[^<>]*)>[ \t]*$")
+#: Branch prefixes that name an agent or a session (`claude/…`, `codex/…`, `s2528/…`).
+AGENT_BRANCH_RE = re.compile(
+    r"^(?P<prefix>claude|codex|copilot|cursor|devin|gemini|aider|chatgpt|openai|windsurf|codeium"
+    r"|omicron|ypsilon|omega|pi|operator|agent|ai|bot|s[0-9]{3,5})/",
+    re.I,
+)
 
 VERSION_RE = re.compile(r"^v?(?P<major>0|[1-9][0-9]*)\.(?P<minor>0|[1-9][0-9]*)\.(?P<patch>0|[1-9][0-9]*)$")
 #: Release tags. Exactly `vMAJOR.MINOR.PATCH`; the moving `v1` of the workflows repo is not one.
@@ -260,26 +321,129 @@ def check_no_coauthor(text: str) -> list[str]:
     return ["the message has a `Co-Authored-By:` trailer: commits never carry one (git.md 5), remove the line"]
 
 
+def parse_ident(text: str) -> tuple[str, str]:
+    """`Name <email>` as (name, email); a bare name as (name, "")."""
+    m = IDENT_RE.match(text or "")
+    return (m.group("name").strip(), m.group("email").strip()) if m else ((text or "").strip(), "")
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", (text or "").lower())
+
+
+def agent_identity(name: str, email: str = "") -> str | None:
+    """Why `name <email>` is an agent's or an operator session's identity, or None.
+
+    The ordinary bots of `ALLOWED_IDENTITIES` pass; so does any other `…[bot]` without an AI word
+    in it. Refused: an agent's name or word in the name (`Claude`, `Claude (S3576)`, `Techmirion
+    operator (Claude, via Marios)`, `Giannis / Ypsilon`, `Marios (operator)`), an operator session
+    number (`fable-s767`), an agent word in the email's local part (`claude@…`, `omicron@…`), and
+    an assistant vendor's domain (`@anthropic.com` …)."""
+    name, email = (name or "").strip(), (email or "").strip()
+    if not name and not email:
+        return None
+    if email and AGENT_EMAIL_DOMAIN_RE.search(email):
+        return f"the email `{email}` belongs to an AI assistant's vendor"
+    if name.lower() in {a.lower() for a in ALLOWED_IDENTITIES}:
+        return None
+    low = re.sub(r"\s+", " ", name.lower())
+    words = _words(name)
+    if low in AGENT_WHOLE_NAMES:
+        return f"`{name}` is an agent's name"
+    hit = next((w for w in words if w in AGENT_WORDS), None)
+    if hit:
+        return f"the name `{name}` names an agent or an operator (`{hit}`)"
+    sess = next((w for w in words if SESSION_WORD_RE.match(w)), None)
+    if sess:
+        return f"the name `{name}` carries an operator session number (`{sess}`)"
+    if low.endswith("[bot]") and any(w in AI_BOT_WORDS for w in words):
+        return f"`{name}` is an AI agent's bot account"
+    local = email.split("@", 1)[0].lower() if email else ""
+    if "+" in local and "noreply.github.com" in email.lower():
+        local = local.split("+", 1)[1]
+    lwords = _words(local)
+    hit = next((w for w in lwords if w in AGENT_WORDS or SESSION_WORD_RE.match(w)), None)
+    if hit or (lwords and " ".join(lwords) in AGENT_WHOLE_NAMES - {"pi"}):
+        return f"the email `{email}` names an agent or an operator"
+    return None
+
+
+def check_author(name: str, email: str = "", *, what: str = "the author") -> list[str]:
+    """Refuse an agent or operator identity as author, committer or tagger (git.md 5,
+    ai-guardrails.md 3): the responsible person commits under their own name and email."""
+    why = agent_identity(name, email)
+    if not why:
+        return []
+    shown = f"{name} <{email}>" if email else name
+    return [f"{what} is `{shown}`: {why}. Agents work in the person's name: commits, merges and tags "
+            "are authored and committed by the responsible person, under their own name and email (git.md 5)"]
+
+
+def check_branch_agent(name: str) -> list[str]:
+    """Refuse a branch named for an agent or a session (`claude/…`, `codex/…`, `s2528/…`)."""
+    m = AGENT_BRANCH_RE.match(name or "")
+    if not m or branch_exempt(name):
+        return []
+    return [f"branch `{name}` starts with `{m.group('prefix')}/`, an agent's or a session's name: a branch is "
+            "named for the change, `type/N-topic`, never for who made it (git.md 4, 5)"]
+
+
+def is_agent_line(line: str) -> bool:
+    """One line that attributes the work to an agent: a sign-off, a session link or trailer, a
+    ticked AI box, or a `…-by:` trailer whose identity is an agent's. A mention is not one."""
+    if not line or not line.strip():
+        return False
+    if AGENT_LINE_RE.fullmatch(line.strip()):
+        return True
+    m = BY_TRAILER_RE.match(line)
+    if m and m.group("value"):
+        return agent_identity(*parse_ident(m.group("value"))) is not None
+    return False
+
+
 def agent_lines(text: str) -> list[str]:
-    """Every line that names an outside agent that did the work (`AGENT_LINE_RE`), stripped, in
-    order. A line that names only our own agents (`OUR_AGENTS`) is not one."""
-    out = []
-    for m in AGENT_LINE_RE.finditer(strip_comments(text)):
-        line = m.group(0).strip()
-        if OUR_AGENTS_RE.search(line) and not OUTSIDE_AGENT_RE.search(line):
-            continue
-        out.append(line)
-    return out
+    """Every line that attributes the work to an agent (`is_agent_line`), stripped, in order.
+    HTML comments are left out. There is no exemption for any agent, ours included."""
+    return [line.strip() for line in strip_comments(text).splitlines() if is_agent_line(line)]
 
 
 def check_no_agent(text: str, *, what: str = "the message") -> list[str]:
-    """Refuse a line that names an outside agent (git.md 5): commits, merges, PR titles and bodies
-    alike. Our own agents (`OUR_AGENTS`) may be named."""
+    """Refuse a line that attributes the work to an agent (git.md 5): commits, merges, tags, PR
+    titles and bodies, comments, issues and release notes alike. No agent is exempt."""
     lines = agent_lines(text)
     if not lines:
         return []
-    return [f"{what} names the agent that did the work (`{lines[0][:60]}`): nothing in git does (git.md 5), remove the line"]
+    return [f"{what} names the agent that did the work (`{lines[0][:60]}`): nothing in git names one (git.md 5), remove the line"]
 
+
+def strip_attribution(text: str) -> tuple[str, list[str]]:
+    """`text` without its agent lines (`is_agent_line`), and the lines removed.
+
+    For text that is already posted (PR and issue bodies, comments, reviews, release notes).
+    Lines inside HTML comments are kept. Idempotent: stripping the result removes nothing, so an
+    edit made from it never calls for another. Unchanged text comes back as the same string."""
+    if not text:
+        return text, []
+    spans = [(m.start(), m.end()) for m in HTML_COMMENT_RE.finditer(text)]
+    kept, removed, pos = [], [], 0
+    for line in text.splitlines(keepends=True):
+        start, pos = pos, pos + len(line)
+        in_comment = any(a < pos and start < b for a, b in spans)
+        if not in_comment and is_agent_line(line.rstrip("\r\n")):
+            removed.append(line.strip())
+            continue
+        kept.append(line)
+    if not removed:
+        return text, []
+    new = "".join(kept)
+    new = re.sub(r"(\r?\n)(?:[ \t]*\r?\n){2,}", r"\1\1", new)  # no gap of more than one blank line
+    new = new.rstrip()
+    # a separator left dangling at the end, as in `---` above a sign-off
+    while new.endswith(("\n---", "\n***", "\n___")) or new in ("---", "***", "___"):
+        new = new[:-3].rstrip()
+    if text.endswith("\n") and new:
+        new += "\n"
+    return new, removed
 
 
 def body_lines(text: str, comment_char: str = "#") -> list[str]:

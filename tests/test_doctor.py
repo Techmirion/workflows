@@ -179,3 +179,44 @@ def test_hand_written_merge_is_reported(flow):
     git(flow, "merge", "-q", "--no-ff", "-m", "merge chore/x into fix", "chore/x")
     d = run(flow)
     assert any(f["code"] == "C1" and "merge chore/x" in f["message"] for f in d["findings"])
+
+
+# --- agent identities and branches (git.md 5, owner's decision of 16 Dec 2026) ------
+
+def test_agent_author_and_committer_are_errors(flow):
+    commit_file(flow, "a.txt", "1", "fix(auth): one (#34)",
+                env={"GIT_AUTHOR_NAME": "Claude", "GIT_AUTHOR_EMAIL": "noreply@anthropic.com",
+                     "GIT_COMMITTER_NAME": "Marios (operator)", "GIT_COMMITTER_EMAIL": "m@example.org"})
+    d = run(flow)
+    a2 = [f for f in d["findings"] if f["code"] == "A2"]
+    assert len(a2) == 2 and all(f["level"] == "error" for f in a2)
+    assert "--reset-author" in a2[0]["fix"]
+
+
+def test_a_product_name_in_the_subject_is_clean(flow):
+    commit_file(flow, "a.txt", "1", "fix(gw): add the X-Omicron-Priority header (#34)")
+    d = run(flow)
+    assert d["counts"]["error"] == 0 and d["counts"]["warn"] == 0
+
+
+def test_the_clone_identity_is_checked(flow):
+    git(flow, "config", "user.name", "Omicron")
+    git(flow, "config", "user.email", "omicron@techmirion.com")
+    d = run(flow)
+    a3 = [f for f in d["findings"] if f["code"] == "A3"]
+    assert len(a3) == 2 and "git config user.name" in a3[0]["fix"]
+
+
+def test_agent_branch_is_an_error(flow):
+    git(flow, "checkout", "-q", "-b", "codex/add-tests")
+    commit_file(flow, "a.txt", "1", "test(x): add tests")
+    d = run(flow)
+    b3 = [f for f in d["findings"] if f["code"] == "B3"]
+    assert len(b3) == 1 and b3[0]["level"] == "error"
+
+
+def test_claude_settings_and_hooks_are_not_ai_scratch():
+    assert doctor.classify_path(".claude/settings.json") == (None, None)
+    assert doctor.classify_path(".claude/hooks/no-agent-attribution.py") == (None, None)
+    assert doctor.classify_path(".claude/settings.local.json")[0] == "junk"
+    assert doctor.classify_path(".claude/todos/x.json")[0] == "junk"
