@@ -1,9 +1,10 @@
 """The format checks of the `checks` workflow (git.md 14), from a GitHub event.
 
 Every format problem is a warning: the free plan cannot make a format rule
-blocking, so the owner holds the line (git.md 6). The one exception is a
-`Co-Authored-By:` trailer or a line that names the agent, in a commit, a PR title
-or a PR body (git.md 5): `event_trailer_problems` fails the job.
+blocking, so the owner holds the line (git.md 6). The exception is attribution
+(git.md 5): a `Co-Authored-By:` trailer or a line that names the agent, in a commit,
+a tag, a PR title or a PR body; an agent or operator as author, committer or tagger;
+a branch or a PR opened under an agent's name. `event_trailer_problems` fails the job.
 """
 from __future__ import annotations
 
@@ -101,26 +102,39 @@ def push_problems(event: dict, cwd: str | None = None) -> list[str]:
 
 
 def trailer_problems(rng: str, cwd: str | None = None) -> list[str]:
-    """Commits in a range that carry a `Co-Authored-By:` trailer or a line that names the
-    agent. Every commit counts: merges, reverts and Dependabot too, so a merge cannot bring
-    one in either."""
+    """Commits in a range that carry a `Co-Authored-By:` trailer or a line that names the agent,
+    or whose author or committer is an agent or an operator session, and annotated tags on them
+    with such a tagger or message. Every commit counts: merges, reverts and Dependabot too, so a
+    merge cannot bring one in either."""
     problems = []
     for c in gitutil.commits(rng, cwd=cwd):
         msg = c["subject"] + "\n" + c.get("body", "")
         for p in fmt.check_no_coauthor(msg) + fmt.check_no_agent(msg):
             problems.append(f"commit {c['sha'][:7]}: {p}")
+        for p in (fmt.check_author(c["author"], c["email"], what="the author")
+                  + fmt.check_author(c.get("committer", ""), c.get("committer_email", ""), what="the committer")):
+            problems.append(f"commit {c['sha'][:7]}: {p}")
+        for t in gitutil.annotated_tags_at(c["sha"], cwd=cwd):
+            for p in (fmt.check_author(t["tagger"], t["tagger_email"], what="the tagger")
+                      + fmt.check_no_agent(t["message"], what="the tag message")):
+                problems.append(f"tag {t['name']}: {p}")
     return problems
 
 
 def pr_agent_problems(pr: dict) -> list[str]:
-    """A PR title or body that names the agent that did the work (git.md 5, 6)."""
+    """A PR title or body that names the agent that did the work, a head branch named for an
+    agent, or a PR opened by an agent's account (git.md 4, 5, 6)."""
+    login = (pr.get("user") or {}).get("login") or ""
+    head = (pr.get("head") or {}).get("ref") or ""
     return (fmt.check_no_agent(pr.get("title") or "", what="the PR title")
-            + fmt.check_no_agent(pr.get("body") or "", what="the PR body"))
+            + fmt.check_no_agent(pr.get("body") or "", what="the PR body")
+            + fmt.check_branch_agent(head)
+            + fmt.check_author(login, what="the PR's author"))
 
 
 def event_trailer_problems(event_name: str, event: dict, cwd: str | None = None) -> list[str]:
     """`trailer_problems` over the commits of a PR or a push, and `pr_agent_problems` over
-    the PR's title and body. Fails closed: commits that cannot be read are a problem too."""
+    the PR. Fails closed: commits that cannot be read are a problem too."""
     pre: list[str] = []
     if event_name in ("pull_request", "pull_request_target") and "pull_request" in event:
         pr = event["pull_request"]
@@ -133,6 +147,9 @@ def event_trailer_problems(event_name: str, event: dict, cwd: str | None = None)
         after = event.get("after")
         if not after or after == gitutil.ZERO_SHA:
             return []
+        ref = event.get("ref") or ""
+        if ref.startswith("refs/heads/"):
+            pre = fmt.check_branch_agent(ref[len("refs/heads/"):])
         rng = push_range(event)
         if not (rng and gitutil.ok("cat-file", "-e", f"{event['before']}^{{commit}}", cwd=cwd)):
             rng = after

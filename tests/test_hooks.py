@@ -300,3 +300,58 @@ def test_revert_keeps_its_body(hooked_repo):
     commit_file(hooked_repo, "a.txt", "1", "chore(x): y", env=env)
     git(hooked_repo, "revert", "--no-edit", "HEAD", env=env)
     assert "This reverts commit" in git(hooked_repo, "log", "-1", "--format=%B").stdout
+
+
+# --- agent identities and branches (git.md 5, owner's decision of 16 Dec 2026) ------
+
+def _try_commit(repo, msg, env=None, extra=()):
+    Path(repo, "f.txt").write_text(str(random.random()))
+    git(repo, "add", "f.txt")
+    return git(repo, "commit", "-q", *extra, "-m", msg, check=False, env={**env_with_gitleaks(), **(env or {})})
+
+
+@pytest.mark.parametrize("how", ["config", "author-flag", "env", "committer-env"])
+def test_agent_identity_refused(hooked_repo, how):
+    head = git(hooked_repo, "rev-parse", "HEAD").stdout
+    env, extra = {}, ()
+    if how == "config":
+        git(hooked_repo, "config", "user.name", "Claude")
+        git(hooked_repo, "config", "user.email", "noreply@anthropic.com")
+    elif how == "author-flag":
+        extra = ("--author", "Claude (S3576) <fotis@example.org>")
+    elif how == "env":
+        env = {"GIT_AUTHOR_NAME": "Techmirion operator (Claude, via Marios)", "GIT_AUTHOR_EMAIL": "m@example.org"}
+    else:
+        env = {"GIT_COMMITTER_NAME": "Giannis / Ypsilon", "GIT_COMMITTER_EMAIL": "g@example.org"}
+    p = _try_commit(hooked_repo, "chore(x): fine subject", env=env, extra=extra)
+    assert p.returncode != 0, p.stderr
+    assert "Agents work in the person's name" in p.stderr
+    assert git(hooked_repo, "rev-parse", "HEAD").stdout == head
+
+
+def test_agent_identity_only_warns_in_warn_mode(hooked_repo):
+    git(hooked_repo, "config", "techmirion.hooks", "warn")
+    p = _try_commit(hooked_repo, "chore(x): fine subject", env={"GIT_AUTHOR_NAME": "Codex", "GIT_AUTHOR_EMAIL": "c@example.org"})
+    assert p.returncode == 0 and "the author is `Codex" in p.stderr
+
+
+def test_our_own_agents_line_refused(hooked_repo):
+    p = _try_commit(hooked_repo, "chore(x): fine subject\n\nGenerated with Omicron")
+    assert p.returncode != 0 and "names the agent" in p.stderr
+
+
+def test_agent_branch_refused(hooked_repo):
+    git(hooked_repo, "checkout", "-q", "-b", "claude/fix-login-a1b2c")
+    p = _try_commit(hooked_repo, "fix(auth): redirect after login")
+    assert p.returncode != 0 and "starts with `claude/`" in p.stderr
+
+
+def test_product_mentions_and_people_pass(hooked_repo):
+    git(hooked_repo, "checkout", "-q", "-b", "feat/22-training-omicron")
+    for msg in ("feat(m22): start the training of omicron", "fix(gw): add the X-Omicron-Priority header",
+                "chore(evals): bump omicron-evals"):
+        p = _try_commit(hooked_repo, msg)
+        assert p.returncode == 0, p.stderr
+    p = _try_commit(hooked_repo, "chore(deps): bump x", env={
+        "GIT_AUTHOR_NAME": "dependabot[bot]", "GIT_AUTHOR_EMAIL": "49699333+dependabot[bot]@users.noreply.github.com"})
+    assert p.returncode == 0, p.stderr

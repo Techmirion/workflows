@@ -21,5 +21,10 @@ build/
 .DS_Store
 .shots/
 .omicron/
-.claude/
+# .claude/ is AI scratch, except the repo's own settings and hooks (no agent attribution, git.md 5).
+# `!.claude/` undoes an older `.claude/` line above, so that the two exceptions below can work.
+!.claude/
+.claude/*
+!.claude/settings.json
+!.claude/hooks/
 .notes/

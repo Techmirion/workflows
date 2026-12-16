@@ -8,10 +8,10 @@ What is here:
 
 | Path | What it is |
 |---|---|
-| `.github/workflows/{checks,assign-reviewers,cleanup,release-pr,release,sync-dev}.yml` | the reusable workflows (`on: workflow_call`) |
+| `.github/workflows/{checks,assign-reviewers,cleanup,release-pr,release,sync-dev,sanitize}.yml` | the reusable workflows (`on: workflow_call`) |
 | `.github/workflows/self-*.yml` | this repo's own callers of the same workflows |
-| `templates/` | ready-to-copy files for a repo: the five caller workflows, PR template, issue forms, CODEOWNERS, dependabot, pre-commit config, the `.gitignore` block of section 11, a `LICENSE` for private (proprietary) and public (MIT) repos, a `.env.example` stub, and `AGENTS.md` with a one-line `CLAUDE.md` that imports it |
-| `hooks/` | the git hooks: `pre-commit` (gitleaks), `prepare-commit-msg` (adds `(#N)`), `commit-msg` (checks the format, refuses `Co-Authored-By:` and lines naming the agent) |
+| `templates/` | ready-to-copy files for a repo: the six caller workflows (`sanitize.yml` included), PR template, issue forms, CODEOWNERS, dependabot, pre-commit config, the `.gitignore` block of section 11, a `LICENSE` for private (proprietary) and public (MIT) repos, a `.env.example` stub, `AGENTS.md` with a one-line `CLAUDE.md` that imports it, and `claude/`: the Claude Code `settings.json` and PreToolUse hook that refuse agent attribution (installed as `.claude/`) |
+| `hooks/` | the git hooks: `pre-commit` (gitleaks), `prepare-commit-msg` (adds `(#N)`), `commit-msg` (checks the format, refuses `Co-Authored-By:`, lines naming the agent, an agent as author or committer, and a branch named for an agent) |
 | `.pre-commit-hooks.yaml` | the same hooks, for `pre-commit` |
 | `labels.json` | the one label set (section 13), plus `wip` (section 6) |
 | `scripts/tm.py` + `scripts/tmflow/` | all the logic, Python standard library only; the workflows only call it |
@@ -64,11 +64,12 @@ jobs:
 
 | Caller | Trigger | Does |
 |---|---|---|
-| `checks.yml` | PR into dev or main (opened, synchronize, reopened, edited); push to dev or main | tests, lint, gitleaks, `Co-Authored-By:` trailers and lines naming the agent in the new commits and the PR title and body (these fail); format checks of branch, commits, PR title and body as **warnings** |
+| `checks.yml` | PR into dev or main (opened, synchronize, reopened, edited); push to dev or main | tests, lint, gitleaks, attribution (these fail): `Co-Authored-By:` trailers and lines naming the agent in the new commits, their tags and the PR title and body, an agent or operator as author, committer or tagger, a branch or PR opened under an agent's name; format checks of branch, commits, PR title and body as **warnings** |
 | `assign-reviewers.yml` | `pull_request_target` opened, reopened | requests the owner from CODEOWNERS, or the deputy when the owner wrote the PR |
 | `cleanup.yml` | PR closed and merged | deletes the head branch; never `dev`, `main`, the default branch, a fork's branch, or a branch with commits that were not merged |
 | `release-pr.yml` | by hand (Actions tab or the hub) with a version | refuses unless main is an ancestor of dev and the version is above the last tag; opens `release: vX.Y.Z <summary>` with `Version: vX.Y.Z`, the merged PRs and one `Fixes #N` per completed issue (reverted PRs left out) |
 | `release.yml` | push to main | finds the merged PR; version from `Version:` (release) or next patch (head `hotfix/*`); annotated tag; GitHub Release; fast-forwards dev, or opens `chore(release): sync main into dev` if dev moved |
+| `sanitize.yml` | PR (opened, edited), issue (opened, edited), comment (created, edited), review (submitted, edited), review comment (created, edited), release (published, edited) | removes agent attribution lines from that text through the API, right after it is posted (see [No agent attribution](#no-agent-attribution)) |
 | `sync-dev.yml` | push to main | **only for a repo not on the full flow** (no `release.yml`): fast-forwards dev to main, or opens `chore(release): sync main into dev` if dev moved; never tags or releases. Not copied by `repo-init` |
 
 Why `sync-dev`: merging `dev` into `main` leaves the merge commit on `main`
@@ -88,14 +89,70 @@ Format rules (`scripts/tmflow/fmt.py`):
 - commit subject and PR title `type(place): message`, optional `(#N)`, `(#N, #M)`, `(Owner/repo#N)` at the end; PR titles may also be `release: vX.Y.Z <summary>`; exempt git's and GitHub's own merge subjects (`Merge branch …`, `Merge pull request #N from …`; a hand-written merge subject follows the format), reverts, Dependabot and the sync PR;
 - a commit is one line, no body (the why goes in the PR): the `commit-msg` hook refuses a body and `checks` warns; reverts, fixup!/squash! and Dependabot are exempt;
 - no commit carries a `Co-Authored-By:` trailer, merges, reverts and bots included: the `commit-msg` hook refuses it and `checks` fails on it (`tm.py check-trailers`, also usable locally: `python3 scripts/tm.py check-trailers origin/dev..HEAD`);
-- nothing in git names an outside agent that did the work: no `Claude-Session:` line, no "Generated with [Claude Code]" (or pi, Codex, Copilot …), no ticked "An AI assistant did part of this work" box, in a commit, a merge, a PR title or a PR body. The hook refuses it in commits and `check-trailers` fails on it, commits and PR alike. Our own agents, Omicron, Ypsilon and Omega (`fmt.OUR_AGENTS`), may be named; a `Co-Authored-By:` trailer is refused for them too;
+- nothing in git or on GitHub names an agent or is authored by one, our own Omicron, Ypsilon and Omega included: see [No agent attribution](#no-agent-attribution);
 - PR body: a line `Fixes #N` or `Refs #N`, or `- [x] No issue needed`.
+
+## No agent attribution
+
+Agents work in the person's name (owner's decision of 16 Dec 2026, handbook `git.md` 5 and
+`ai-guardrails.md` 3). **Nothing in git or on GitHub names an agent or is authored by one**: no
+`Co-Authored-By:` trailer, no `Claude-Session:` line, no "Generated with …" sign-off, no session
+or thread link, no agent's name as author, committer or tagger, in commits, merges, tags, branch
+names, PR titles, bodies and comments, issues, reviews and release notes. There is no exception:
+our own models, Omicron, Ypsilon and Omega, are treated like any outside assistant (the old
+`fmt.OUR_AGENTS` exemption is gone).
+
+They are also product names (the repos `omicron-demos` and `omicron-evals`, a branch
+`feat/m22-training-omicron`, an `X-Omicron-Priority` header), so only **attribution** is refused,
+never a mention. `fmt.py` holds the one definition:
+
+- `fmt.is_agent_line` / `fmt.agent_lines`: a whole line that attributes the work: a sign-off that
+  starts the line (`🤖 Generated with [Claude Code](…)`, `Drafted by Omicron.`, `done with
+  Claude/pi`) and ends right after the agent's name, a session trailer (`Claude-Session:`,
+  `Omicron-Session:`), a session or harness link alone on its line, an `AI: …` line, the ticked
+  "An AI assistant did part of this work" box, or a `…-by:` trailer (`Co-Authored-By`,
+  `Signed-off-by`, `Assisted-by`, `Reviewed-by` …) whose identity is an agent's. A sentence that
+  mentions a product ("the X-Omicron-Priority header", "written with Omicron's tokenizer in mind")
+  is not one. HTML comments are ignored.
+- `fmt.check_author(name, email)`: an agent or operator identity (`Claude`, `claude <claude@…>`,
+  `Claude (operator S2946)`, `Claude (S3576)`, `Techmirion operator (Claude, via Marios)`,
+  `FORTHought operator`, `Marios (operator)`, `fable-s767`, `Codex`, `Giannis / Ypsilon`, anything
+  `@anthropic.com`, Copilot, Cursor and other AI bot accounts). Allowed: people, and the ordinary
+  bots `dependabot[bot]`, `github-actions[bot]`, `techmirion-automation[bot]`, `Techmirion release`,
+  `Launchpad Acceptance` (and any other `…[bot]` with no AI word in its name).
+- `fmt.check_branch_agent(name)`: a branch that starts with an agent's or a session's name
+  (`claude/…`, `codex/…`, `copilot/…`, `s2528/…`).
+- `fmt.strip_attribution(text)`: the text without its agent lines; idempotent.
+
+Where it is enforced:
+
+| Where | What it refuses |
+|---|---|
+| `commit-msg` hook | agent lines and `Co-Authored-By:` in the message; the author and committer git resolves (`user.name`/`user.email`, `--author`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*`); a commit on an agent-named branch |
+| `checks` (`tm.py check-trailers`, blocking) | agent lines and trailers in every new commit, agent or operator authors, committers and taggers (annotated tags on the new commits), agent lines in the PR title and body, an agent-named head branch, a PR opened by an agent's account |
+| `tm.py doctor` | the same, before the push (codes C3, C6, A2, A3, B3), and the identity the clone is set to commit as |
+| `sanitize` workflow | after the fact, for text GitHub lets anyone post (PR and issue bodies, comments, reviews, review comments, release notes): it removes the agent lines through the API |
+| `.claude/settings.json` + `.claude/hooks/no-agent-attribution.py` | in Claude Code, before the command runs: `git commit`/`tag`/`merge`/`notes`, `gh pr create|edit|comment|review|merge`, `gh issue create|edit|comment`, `gh release create|edit` and `gh api` whose text carries an attribution line (arguments, `-F`/`--body-file`/`--notes-file`/`--input` files), an agent identity (`--author`, `-c user.name=`, `GIT_AUTHOR_*=`, `git config user.name`) or an agent-named branch. The settings also turn Claude Code's own attribution off (`"attribution": {"commit": "", "pr": "", "sessionUrl": false}`, `"includeCoAuthoredBy": false`); a cloud session reads only the repo's own settings file, which is why it is in the repo |
+
+`sanitize` and loops: it reads the text as it is now from the API (not the event's copy), edits
+only when `strip_attribution` removed a line, and that removal is idempotent, so the `edited` event
+of its own edit finds nothing and writes nothing. The edit is made with the job's `GITHUB_TOKEN`,
+for which GitHub starts no new workflow run, and events sent by `github-actions[bot]` are skipped
+(in the job's `if:` and again in the script). Permissions: `issues: write` and `pull-requests:
+write` for text, `contents: write` only in the release-notes job (GitHub has nothing narrower for
+editing a release); no third-party action, and the PR's code is never checked out. A PR from a
+fork, or a review the token may not edit, is left as it is with a warning. Issue, comment, review
+and release events run only once `sanitize.yml` is on the default branch.
+
+Locally: `python3 scripts/tm.py strip-attribution body.md` prints the text without its agent lines
+(exit 1 when it removed one), for a PR body before `gh pr create --body-file`.
 
 ## Doctor: check and fix before you push
 
 `tm.py doctor` looks at a clone the way the checks will: the branch name, the
 commits that are not on `dev` yet (format, `(#N)`, `Co-Authored-By:`, lines
-that name the agent, `Fixes` in commits, the author), staged or committed secrets and
+that name the agent, `Fixes` in commits, an agent as author or committer), the identity
+the clone commits as, a branch named for an agent, staged or committed secrets and
 generated files, the hooks, and the open PR (title, body, base). It never
 blocks: the exit code is 0 unless `--strict`.
 
@@ -133,7 +190,7 @@ sh scripts/install-hooks.sh /path/to/clone
 Hooks refuse a bad commit message by default. `git config techmirion.hooks warn`
 in a clone turns that into a warning: the commit is kept, and `tm.py doctor
 --fix` cleans it up before the push. The gitleaks hook still refuses a secret,
-and CI still fails on `Co-Authored-By:` and on a line that names the agent.
+and CI still fails on `Co-Authored-By:`, on a line that names the agent and on an agent identity.
 
 Or through pre-commit, once this repo is on GitHub (`templates/.pre-commit-config.yaml`):
 
@@ -148,7 +205,8 @@ is a full version (`v1.0.0`): pre-commit never updates a moving tag such as `v1`
 
 The hooks add `(#N)` on a `type/N-topic` branch, refuse a subject that does not
 match the format, refuse `Fixes #N` in a commit (the release closes issues),
-and refuse a commit with a secret in it, or when gitleaks is missing.
+refuse attribution (a line naming the agent, an agent or operator as author or committer,
+a branch named for an agent), and refuse a commit with a secret in it, or when gitleaks is missing.
 
 ## repo-init
 
@@ -170,6 +228,12 @@ fill it in, or delete it if the repo reads no environment variables. `AGENTS.md`
 skipped when the repo already has a `CLAUDE.md`, because pi reads `AGENTS.md`
 first and an empty stub would hide the real notes: move them into `AGENTS.md`
 and leave `@AGENTS.md` in `CLAUDE.md`.
+
+The repo also gets `.claude/settings.json` and `.claude/hooks/no-agent-attribution.py` (kept
+if it has its own settings: merge the `attribution`, `includeCoAuthoredBy` and `hooks` keys in by
+hand), and `.claude/hooks/tmflow/fmt.py`, a copy of `scripts/tmflow/fmt.py` that the hook checks
+with. The two copies are written again on every run, so a new `repo-init --apply` brings the
+current rules. The `.gitignore` block keeps the rest of `.claude/` ignored.
 
 Labels alone: `python3 scripts/tm.py labels --repo Techmirion/<repo>` (dry run), `--apply`, `--prune`.
 

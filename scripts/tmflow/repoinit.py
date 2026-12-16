@@ -55,6 +55,18 @@ TEMPLATE_FILES = [
     "CLAUDE.md",
 ]
 
+#: Files whose source is not at the same path under templates/: the Claude Code settings and
+#: PreToolUse hook that refuse agent attribution (git.md 5; cloud sessions read only the repo's own
+#: `.claude/settings.json`), and the shared fmt.py that the hook checks with (target relative to the clone).
+CLAUDE_FILES = [
+    (TEMPLATES / "claude" / "settings.json", ".claude/settings.json"),
+    (TEMPLATES / "claude" / "hooks" / "no-agent-attribution.py", ".claude/hooks/no-agent-attribution.py"),
+    (ROOT / "scripts" / "tmflow" / "fmt.py", ".claude/hooks/tmflow/fmt.py"),
+]
+#: Copies that nobody edits by hand: repo-init writes them again even when they exist, so a new
+#: run brings the current rules.
+REFRESHED = {".claude/hooks/tmflow/fmt.py", ".claude/hooks/no-agent-attribution.py"}
+
 #: Files a repo gets when it has none of its own (handbook repo-hygiene.md).
 #: The licence depends on the visibility: proprietary for a private repo, MIT for a public one.
 LICENCES = {"private": "licences/proprietary.txt", "public": "licences/mit.txt"}
@@ -151,6 +163,7 @@ def plan(repo: str, *, visibility: str = "private", clone: str | None = None, ow
 
 def template_targets(clone: str, visibility: str = "private") -> list[tuple[Path, Path]]:
     out = [(TEMPLATES / rel, Path(clone) / rel) for rel in TEMPLATE_FILES]
+    out += [(src, Path(clone) / rel) for src, rel in CLAUDE_FILES]
     out.append((TEMPLATES / LICENCES[visibility], Path(clone) / "LICENSE"))
     out.append((TEMPLATES / ENV_EXAMPLE, Path(clone) / ".env.example"))
     return out
@@ -164,6 +177,14 @@ def own_licence(folder: Path) -> str | None:
         if p.is_file() and p.name.upper().startswith(("LICENSE", "LICENCE", "COPYING")):
             return p.name
     return None
+
+
+def refreshed(dst: Path, clone: str) -> bool:
+    """A copy that repo-init writes again even when it exists (`REFRESHED`)."""
+    try:
+        return dst.relative_to(Path(clone)).as_posix() in REFRESHED
+    except ValueError:
+        return False
 
 
 def skip_reason(dst: Path) -> str | None:
@@ -223,7 +244,8 @@ def describe(steps: list[dict], repo: str = "REPO") -> str:
         elif s["kind"] == "files":
             for src, dst in template_targets(s["clone"], s.get("visibility", "private")):
                 why = None if dst.exists() else skip_reason(dst)
-                out.append(f"skip {dst}  ({why})" if why else f"{'keep' if dst.exists() else 'copy'} {dst}")
+                verb = "refresh" if dst.exists() and refreshed(dst, s["clone"]) else "keep" if dst.exists() else "copy"
+                out.append(f"skip {dst}  ({why})" if why else f"{verb} {dst}")
             out.append(f"merge missing git.md 11 entries into {Path(s['clone']) / '.gitignore'}")
         elif s["kind"] == "manual":
             out.append("# (by hand)")
@@ -266,7 +288,7 @@ def apply(repo: str, steps: list[dict]) -> None:  # pragma: no cover - needs Git
             _run(["gh", "api", "-X", "PUT", f"user/installations/{s['installation']}/repositories/{repo_id}"])
         elif k == "files":
             for src, dst in template_targets(s["clone"], s.get("visibility", "private")):
-                if dst.exists():
+                if dst.exists() and not refreshed(dst, s["clone"]):
                     print(f"   keep {dst}")
                     continue
                 why = skip_reason(dst)

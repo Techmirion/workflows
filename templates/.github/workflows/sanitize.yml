@@ -1,0 +1,39 @@
+# Caller of the shared `sanitize` workflow (Techmirion/workflows, git.md 5).
+# Removes agent attribution lines ("Generated with …", session links, `…-by:` trailers naming
+# an agent) from PR bodies, issues, comments, reviews and release notes right after they are
+# posted. Issue, comment, review and release events only run once this file is on the default
+# branch (main). A PR from a fork gets a read-only token: there it only warns.
+name: sanitize
+
+on:
+  pull_request:
+    types: [opened, edited]
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created, edited]
+  pull_request_review:
+    types: [submitted, edited]
+  pull_request_review_comment:
+    types: [created, edited]
+  release:
+    types: [published, edited]
+
+permissions: {}
+
+concurrency:
+  # One run at a time per piece of text; none is cancelled, each reads the text as it is now.
+  group: >-
+    sanitize-${{ github.event_name }}-${{ github.event.comment.id || github.event.review.id
+    || github.event.release.id || github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  sanitize:
+    permissions:
+      contents: write  # release notes only; the shared workflow gives it to that job alone
+      issues: write
+      pull-requests: write
+    uses: Techmirion/workflows/.github/workflows/sanitize.yml@v1
+    with:
+      workflows-ref: v1

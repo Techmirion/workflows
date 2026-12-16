@@ -12,7 +12,7 @@ and 11; ai-guardrails.md 8). It never blocks: the exit code is 0 unless
 
 What --fix may change, and nothing else:
 - the messages of commits that are not on any remote yet: drops `Co-Authored-By:`
-  and lines that name the agent, drops `Fixes #N` lines from the body, adds `(#N)` from the
+  and lines that name the agent (any agent, ours included), drops `Fixes #N` lines from the body, adds `(#N)` from the
   branch name. Trees, authors and dates stay as they were; the old tip is printed
   for undo. Pushed commits are never rewritten.
 - the name of a branch that is not on any remote, when lowercasing it makes it valid;
@@ -39,8 +39,8 @@ from tmflow import fmt  # noqa: E402
 LEVELS = ("error", "warn", "info")
 PROFILES = ("flow", "team", "live", "other")
 
-#: Lines that name an outside agent that did the work (git.md 5, ai-guardrails.md 3); our own
-#: agents are let through by `fmt.agent_lines`.
+#: Lines that name the agent that did the work (git.md 5, ai-guardrails.md 3), any agent, ours
+#: included; `fmt.agent_lines` also refuses a `…-by:` trailer that names one.
 ASSISTANT_RE = fmt.AGENT_LINE_RE
 
 
@@ -68,13 +68,14 @@ JUNK_PATTERNS = (
     (re.compile(r"(?:^|/)\.?venv/"), "virtual environment"),
     (re.compile(r"(?:^|/)__pycache__/|\.pyc$"), "Python cache"),
     (re.compile(r"(?:^|/)\.pytest_cache/"), "pytest cache"),
-    (re.compile(r"(?:^|/)\.(?:omicron|claude)/"), "AI scratch"),
+    # AI scratch; the repo's own Claude Code settings and hooks are not (no-agent-attribution)
+    (re.compile(r"(?:^|/)\.omicron/|(?:^|/)\.claude/(?!settings\.json$|hooks/)"), "AI scratch"),
     (re.compile(r"\.bak[^/]*$"), "backup copy"),
     (re.compile(r"(?:^|/)\.shots/"), "screenshots"),
     (re.compile(r"(?:^|/)\.DS_Store$"), ".DS_Store"),
 )
-AGENT_NAMES = {"claude", "claude code", "omicron", "pi", "assistant", "ai", "bot"}
-BAD_EMAIL_RE = re.compile(r"(?:\.local|localhost|\.localdomain|@anthropic\.com|@openai\.com)$", re.I)
+#: An email that is not a person's real one: a machine's default (agent identities: `fmt.check_author`).
+BAD_EMAIL_RE = re.compile(r"(?:\.local|localhost|\.localdomain)$", re.I)
 
 
 # --- git ----------------------------------------------------------------------
@@ -298,6 +299,12 @@ def diagnose(cwd: str, *, base_arg=None, profile_arg=None, check_pr=True) -> Sta
                 + ", ".join(fmt.TYPES) + ")"
                 + ("; the old name is on origin: push the new one, then ask the person before deleting the old" if on_remote else ""))
             F(finding("B1", fmt_level, probs[0], fix=fix, auto="--fix" if can else None))
+    if s.branch and s.profile in ("flow", "team", "live"):
+        for p in fmt.check_branch_agent(s.branch):
+            on_remote = bool(g.out("rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{s.branch}"))
+            F(finding("B3", "error", p + (": CI fails on it" if s.profile == "flow" else ""),
+                      fix="git branch -m type/N-topic" + ("; the old name is on origin: push the new one, open the PR "
+                                                         "from it, then ask the person before deleting the old" if on_remote else "")))
     if s.profile == "flow" and s.branch in ("dev", "main") and s.unpushed:
         F(finding("B2", "warn", f"{len(s.unpushed)} commit(s) on `{s.branch}` that are not pushed: on the flow every change "
                   "goes through a branch and a PR (git.md 4)",
@@ -306,6 +313,16 @@ def diagnose(cwd: str, *, base_arg=None, profile_arg=None, check_pr=True) -> Sta
         F(finding("L1", "info", f"{len(s.unpushed)} commit(s) not pushed: a push to dev of a /shared/hub repo goes live "
                   "for the whole team within a minute; push only with the person's yes, after the repo's own checks "
                   "(/shared/hub/README.md)"))
+
+    # who this clone commits as (git.md 5, ai-guardrails.md 3): config, and GIT_AUTHOR_*/GIT_COMMITTER_*
+    idents = (("GIT_AUTHOR_IDENT", "the author of the next commit"),
+              ("GIT_COMMITTER_IDENT", "the committer of the next commit")) if team else ()
+    for var, what in idents:
+        ident = g.out("var", var) or ""
+        name, email = fmt.parse_ident(ident.rsplit(">", 1)[0] + ">" if ">" in ident else ident)
+        for p in fmt.check_author(name, email, what=what):
+            F(finding("A3", "error", p, fix="git config user.name \"Your Name\" && git config user.email you@example.org "
+                      "(the person's own; and unset GIT_AUTHOR_*/GIT_COMMITTER_* if they are set)"))
 
     # commits (git.md 5)
     issue = s.issue
@@ -323,6 +340,21 @@ def diagnose(cwd: str, *, base_arg=None, profile_arg=None, check_pr=True) -> Sta
             F(finding("C6", "error", f"`{c.subject}` names the agent that did the work (Claude-Session, Generated with …): "
                       f"{why} (git.md 5){where}", commit=c.short,
                       fix="remove the line" if not pushed else "tell the person", auto=auto))
+        for which in ("author", "committer"):
+            a = c.ident(which)
+            if not a:
+                continue
+            problems = fmt.check_author(a["name"], a["email"], what=f"the {which} of `{c.subject}`") if team else []
+            for p in problems:
+                F(finding("A2", "error", p + (": CI fails on it" if s.profile == "flow" else "") + where, commit=c.short,
+                          fix="tell the person" if pushed else "git config user.name/user.email (the person's own), then "
+                          "`git commit --amend --reset-author --no-edit` (last commit) or "
+                          f"`git rebase {s.base or 'BASE'} -x 'git commit --amend --reset-author --no-edit'`"))
+            if which == "author" and BAD_EMAIL_RE.search(a["email"]):
+                F(finding("A1", "warn", f"`{c.subject}` is authored by `{a['name']} <{a['email']}>`: commits are under the "
+                          "responsible person's own GitHub identity (ai-guardrails.md 3)", commit=c.short,
+                          fix=None if pushed else "git config user.name/user.email, then "
+                          "`git commit --amend --reset-author --no-edit` (last commit) or reword with rebase -x"))
         if c.is_merge:
             probs = fmt.check_merge_subject(c.subject)
             if probs and team:
@@ -355,12 +387,6 @@ def diagnose(cwd: str, *, base_arg=None, profile_arg=None, check_pr=True) -> Sta
         if body and s.profile in ("flow", "team"):
             F(finding("C5", "info", f"`{c.subject}` has a body: commits are one line (git.md 5); the why goes in the PR",
                       commit=c.short))
-        a = c.ident("author")
-        if a and (a["name"].strip().lower() in AGENT_NAMES or BAD_EMAIL_RE.search(a["email"])):
-            F(finding("A1", "warn", f"`{c.subject}` is authored by `{a['name']} <{a['email']}>`: commits are under the "
-                      "responsible person's own GitHub identity (ai-guardrails.md 3)", commit=c.short,
-                      fix=None if pushed else "git config user.name/user.email, then "
-                      "`git commit --amend --reset-author --no-edit` (last commit) or reword with rebase -x"))
 
     # files (git.md 11)
     added = set(g.lines("diff", "--name-only", "--diff-filter=A", rng)) if s.commits else set()
