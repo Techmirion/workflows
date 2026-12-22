@@ -38,6 +38,13 @@ on:
           exactly this tree with these inputs. The caller needs `actions: read`; without it, all runs.
         type: boolean
         default: false
+      block-on-pr-text:
+        description: >-
+          Fail when the PR title or body names an agent. Set it to false in a repo that has the
+          `pr-text` caller, which fails instead: here it then only warns, so that this check does not
+          stay red after the text is corrected (an edit does not run it again).
+        type: boolean
+        default: true
       gitleaks-version:
         description: Version of the gitleaks binary.
         type: string
@@ -151,9 +158,11 @@ jobs:
 
       - name: Attribution (Co-Authored-By, agent lines, agent authors, committers and taggers fail the check)
         if: ${{ !cancelled() }}
+        env:
+          PR_TEXT: ${{ inputs.block-on-pr-text && 'fail' || 'warn' }}
         run: >-
           python3 wf/scripts/tm.py check-trailers --event "$GITHUB_EVENT_PATH"
-          --event-name "$GITHUB_EVENT_NAME" --git-dir repo
+          --event-name "$GITHUB_EVENT_NAME" --git-dir repo --pr-text "$PR_TEXT"
 
       - name: Format checks (warnings, never blocking)
         if: ${{ !cancelled() }}

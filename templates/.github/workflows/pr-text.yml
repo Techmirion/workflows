@@ -1,0 +1,22 @@
+# Caller of the shared `pr-text` workflow (Techmirion/workflows, git.md 6 and 14).
+# Checks the title and body of a PR, also after an edit, without running the tests.
+name: pr-text
+
+on:
+  pull_request:
+    branches: [dev, main]
+    types: [opened, edited, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  # Its own group, so it never cancels a `checks` run; the newest text wins.
+  group: pr-text-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-text:
+    uses: Techmirion/workflows/.github/workflows/pr-text.yml@v1
+    with:
+      workflows-ref: v1

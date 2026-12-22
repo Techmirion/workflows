@@ -40,6 +40,7 @@ SETTINGS = [
 #: Files a repo gets from templates/ (source relative to templates/, target relative to the clone).
 TEMPLATE_FILES = [
     ".github/workflows/checks.yml",
+    ".github/workflows/pr-text.yml",
     ".github/workflows/assign-reviewers.yml",
     ".github/workflows/cleanup.yml",
     ".github/workflows/release-pr.yml",

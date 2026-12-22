@@ -5,6 +5,7 @@ name: checks
 on:
   pull_request:
     branches: [dev, main]
+    # `edited` is here only for a PR that moves to another base: see the job's `if`
     types: [opened, synchronize, reopened, edited]
   push:
     branches: [dev, main]
@@ -16,15 +17,22 @@ permissions:
 concurrency:
   # One run per PR (a new push cancels the old run); every push to dev or main
   # keeps its own run, because production relies on the run of its exact commit.
-  group: checks-${{ github.event.pull_request.number || github.sha }}
+  # An edit of the PR's text gets a group of its own: its run skips the job, and must not cancel a real one.
+  group: >-
+    checks-${{ github.event.pull_request.number || github.sha }}-${{
+    github.event.action == 'edited' && !github.event.changes.base.ref.from && github.run_id || 'code' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   checks:
+    # Not for an edit of the title or body (pr-text.yml checks those), unless the base changed too.
+    # Keep this here: a skipped caller job starts no runner and leaves the result `checks / checks` as it is.
+    if: github.event.action != 'edited' || github.event.changes.base.ref.from
     uses: Techmirion/workflows/.github/workflows/checks.yml@v1
     with:
       setup-command: ""
       test-command: "python3 -m pytest -q"
       lint-command: ""
       reuse-pass: true  # a push does not test again a tree that passed on its PR
+      block-on-pr-text: false  # pr-text.yml does
       workflows-ref: v1

@@ -1,0 +1,44 @@
+# Reusable workflow: the title and body of a pull request, and nothing else (git.md 6 and 14).
+# Callers run it when a PR is opened, reopened or edited, so that a corrected title or body is checked
+# in seconds and does not run the tests again. A line that names the agent fails the check; the format
+# of the title and body only warns. Commits, tags, the branch and the PR's author stay in checks.yml.
+# It never checks out or runs the code of a PR: only the shared scripts.
+name: pr-text
+
+on:
+  workflow_call:
+    inputs:
+      workflows-repo:
+        description: The repo holding the shared scripts.
+        type: string
+        default: Techmirion/workflows
+      workflows-ref:
+        description: Ref of the shared scripts. Keep it equal to the ref in the caller's `uses:` line.
+        type: string
+        default: v1
+      runs-on:
+        description: Runner label.
+        type: string
+        default: ubuntu-24.04
+
+permissions:
+  contents: read
+
+jobs:
+  pr-text:
+    name: pr-text
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the shared automation
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.workflows-repo }}
+          ref: ${{ inputs.workflows-ref }}
+          path: wf
+          persist-credentials: false
+
+      - name: PR title and body (a line naming the agent fails, the format warns)
+        run: python3 wf/scripts/tm.py check-pr-text --event "$GITHUB_EVENT_PATH"

@@ -100,6 +100,31 @@ def cmd_check_format(a):
     return 0  # warnings only, never a blocker (git.md 14)
 
 
+def _trailer_errors(problems) -> int:
+    gha = os.environ.get("GITHUB_ACTIONS") == "true"
+    for p in problems:
+        if gha:
+            msg = p.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            print(f"::error title=trailers::{msg}")
+        else:
+            print(f"error: {p}")
+    return 1 if problems else 0
+
+
+def cmd_check_pr_text(a):
+    """The title and body of a PR, from its event (the `pr-text` workflow): a line that names the
+    agent fails, a format problem warns."""
+    try:
+        pr = _event(a.event)["pull_request"]
+        problems, warnings = checks.pr_text_agent_problems(pr), checks.pr_text_problems(pr)
+    except Exception as e:  # fail closed, like check-trailers
+        problems, warnings = [f"the PR text check could not run: {type(e).__name__}: {e}"], []
+    checks.report(warnings)
+    if not problems:
+        print("PR text: no agent named in the title or body")
+    return _trailer_errors(problems)
+
+
 def cmd_check_trailers(a):
     """Fails on attribution (git.md 5): a `Co-Authored-By:` trailer or a line that names the agent,
     an agent or operator as author, committer or tagger, a branch or PR under an agent's name.
@@ -108,21 +133,18 @@ def cmd_check_trailers(a):
         if a.range:
             problems = checks.trailer_problems(a.range, cwd=a.git_dir)
         elif a.event and a.event_name:
-            problems = checks.event_trailer_problems(a.event_name, _event(a.event), cwd=a.git_dir)
+            ev = _event(a.event)
+            problems = checks.event_trailer_problems(a.event_name, ev, cwd=a.git_dir, pr_text=a.pr_text == "fail")
+            if a.pr_text == "warn" and "pull_request" in ev:
+                for p in checks.pr_text_agent_problems(ev["pull_request"]):
+                    _emit("warning", f"{p} (the pr-text check fails on it)")
         else:
             problems = ["give a RANGE, or --event and --event-name"]
     except Exception as e:  # fail closed: an unchecked push is not a clean one
         problems = [f"the trailer check could not run: {type(e).__name__}: {e}"]
-    gha = os.environ.get("GITHUB_ACTIONS") == "true"
-    for p in problems:
-        if gha:
-            msg = p.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-            print(f"::error title=trailers::{msg}")
-        else:
-            print(f"error: {p}")
     if not problems:
         print("trailers: no Co-Authored-By, no agent named, no agent as author, committer or tagger")
-    return 1 if problems else 0
+    return _trailer_errors(problems)
 
 
 def cmd_sanitize(a):
@@ -445,7 +467,13 @@ def main(argv=None) -> int:
     sp.add_argument("--event")
     sp.add_argument("--event-name")
     sp.add_argument("--git-dir", default=".")
+    sp.add_argument("--pr-text", choices=("fail", "warn"), default="fail",
+                    help="warn: the title and body of the PR only warn, because the pr-text workflow fails on them")
     sp.set_defaults(fn=cmd_check_trailers)
+
+    sp = sub.add_parser("check-pr-text", help="CI: the title and body of a PR event (an agent named fails, the format warns)")
+    sp.add_argument("--event", required=True)
+    sp.set_defaults(fn=cmd_check_pr_text)
 
     sp = sub.add_parser("sanitize", help="CI: remove agent attribution lines from a PR, issue, comment, review or release")
     sp.add_argument("--event", required=True)

@@ -317,3 +317,40 @@ def test_commits_carry_the_committer(repo):
     (c,) = gitutil.commits(sha(repo), cwd=repo)
     assert (c["committer"], c["committer_email"]) == ("Some One", "one@example.org")
     assert c["author"] == "Test Person"
+
+
+# --- the title and body alone (the pr-text workflow) --------------------------
+
+def test_pr_text_problems_are_the_title_and_body_only(repo):
+    base = sha(repo)
+    ev = pr_event(repo, base, base, head="Fotis-login", base="main", title="Login fix", body="no reference")
+    text = "\n".join(checks.pr_text_problems(ev["pull_request"]))
+    assert "PR title `Login fix`" in text and "no `Fixes #N`" in text
+    assert "branch" not in text and "hotfix" not in text
+    release = pr_event(repo, base, base, head="dev", base="main", title="Release", body="")
+    assert len(checks.pr_text_problems(release["pull_request"])) == 2
+    assert checks.pr_problems(release, cwd=repo) == checks.pr_text_problems(release["pull_request"])
+
+
+def test_check_pr_text_cli(repo, tmp_path):
+    base = sha(repo)
+    tm = [sys.executable, str(ROOT / "scripts" / "tm.py")]
+    ev = tmp_path / "event.json"
+
+    def run(*args):
+        return subprocess.run([*tm, *args, "--event", str(ev)], capture_output=True, text=True)
+
+    ev.write_text(json.dumps(pr_event(repo, base, base, title="Login fix")))
+    p = run("check-pr-text")
+    assert p.returncode == 0 and "warning: PR title" in p.stdout  # the format never blocks
+    ev.write_text(json.dumps(pr_event(repo, base, base, body="Fixes #34\n\nGenerated with Omicron")))
+    p = run("check-pr-text")
+    assert p.returncode == 1 and "error: the PR body names the agent" in p.stdout
+    # checks fails on it too, or only warns where the pr-text workflow does the failing
+    trailers = ("check-trailers", "--event-name", "pull_request", "--git-dir", str(repo))
+    assert run(*trailers).returncode == 1
+    p = run(*trailers, "--pr-text", "warn")
+    assert p.returncode == 0 and "warning: the PR body names the agent" in p.stdout
+    ev.write_text("not json")
+    p = run("check-pr-text")
+    assert p.returncode == 1 and "could not run" in p.stdout

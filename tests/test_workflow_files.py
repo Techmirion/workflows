@@ -8,7 +8,7 @@ import yaml
 from conftest import ROOT
 from tmflow import fmt, labels
 
-REUSABLE = ["checks", "checks-packages", "assign-reviewers", "cleanup", "release-pr", "release", "sync-dev", "sanitize"]
+REUSABLE = ["checks", "checks-packages", "pr-text", "assign-reviewers", "cleanup", "release-pr", "release", "sync-dev", "sanitize"]
 WF = ROOT / ".github" / "workflows"
 TPL = ROOT / "templates" / ".github" / "workflows"
 ALL = sorted(WF.glob("*.yml")) + sorted(TPL.glob("*.yml"))
@@ -107,11 +107,46 @@ def test_template_triggers():
     assert set(on(load(TPL / "checks.yml"))) == {"pull_request", "push"}
     assert on(load(TPL / "checks.yml"))["push"]["branches"] == ["dev", "main"]
     assert "edited" in on(load(TPL / "checks.yml"))["pull_request"]["types"]
+    assert on(load(TPL / "pr-text.yml")) == {
+        "pull_request": {"branches": ["dev", "main"], "types": ["opened", "edited", "reopened"]}}
     assert "pull_request_target" in on(load(TPL / "assign-reviewers.yml"))
     assert on(load(TPL / "cleanup.yml"))["pull_request"]["types"] == ["closed"]
     assert "workflow_dispatch" in on(load(TPL / "release-pr.yml"))
     assert on(load(TPL / "release.yml"))["push"]["branches"] == ["main"]
     assert on(load(TPL / "sync-dev.yml"))["push"]["branches"] == ["main"]
+
+
+@pytest.mark.parametrize("path", [TPL / "checks.yml", WF / "self-checks.yml"], ids=lambda p: p.name)
+def test_a_text_edit_runs_no_tests_and_a_new_base_does(path):
+    doc = load(path)
+    job = doc["jobs"]["checks"]
+    assert job["if"] == "github.event.action != 'edited' || github.event.changes.base.ref.from"
+    assert job["with"]["block-on-pr-text"] is False
+    # the skipped run is in no group of a real run, so it cannot cancel one
+    group = doc["concurrency"]["group"]
+    assert group == ("checks-${{ github.event.pull_request.number || github.sha }}-${{ github.event.action == 'edited' "
+                     "&& !github.event.changes.base.ref.from && github.run_id || 'code' }}")
+
+
+@pytest.mark.parametrize("path", [TPL / "pr-text.yml", WF / "self-pr-text.yml"], ids=lambda p: p.name)
+def test_pr_text_has_its_own_check_and_group(path):
+    doc = load(path)
+    assert list(doc["jobs"]) == ["pr-text"]
+    assert doc["concurrency"]["group"] == "pr-text-${{ github.event.pull_request.number }}"
+    assert on(doc) == on(load(TPL / "pr-text.yml"))
+
+
+def test_pr_text_only_reads_the_event():
+    job = load(WF / "pr-text.yml")["jobs"]["pr-text"]
+    assert len(job["steps"]) == 2
+    assert job["steps"][0]["with"]["repository"] == "${{ inputs.workflows-repo }}"
+    assert "check-pr-text" in job["steps"][1]["run"]
+
+
+def test_checks_block_on_pr_text_unless_the_caller_says_otherwise():
+    for name in ("checks", "checks-packages"):
+        doc = load(WF / f"{name}.yml")
+        assert on(doc)["workflow_call"]["inputs"]["block-on-pr-text"]["default"] is True
 
 
 def test_sync_dev_is_not_copied_by_repo_init():
