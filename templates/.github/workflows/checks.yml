@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: read
+  actions: read  # reuse-pass: finds the run that already tested this tree
 
 concurrency:
   # One run per PR (a new push cancels the old run); every push to dev or main
@@ -25,4 +26,5 @@ jobs:
       setup-command: ""
       test-command: "python3 -m pytest -q"
       lint-command: ""
+      reuse-pass: true  # a push does not test again a tree that passed on its PR
       workflows-ref: v1

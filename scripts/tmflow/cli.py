@@ -11,8 +11,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import checks, fmt, gitutil, labels, releaselib, repoinit, reviewers, sanitize
-from .forge import ForgeError, make_forge
+from . import checks, fmt, gitutil, labels, passes, releaselib, repoinit, reviewers, sanitize
+from .forge import ForgeError, GitHubForge, make_forge
 
 
 def _gha() -> bool:
@@ -32,6 +32,14 @@ def _summary(text: str) -> None:
     if path:
         with open(path, "a", encoding="utf-8") as f:
             f.write(text + "\n")
+
+
+def _output(name: str, value: str) -> None:
+    """A step output, when run by GitHub Actions."""
+    path = os.environ.get("GITHUB_OUTPUT")
+    if path:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"{name}={value}\n")
 
 
 def _forge(a):
@@ -151,6 +159,33 @@ def cmd_secret_scan(a):
     argv.append(a.source)
     print("gitleaks scan:", f"commits {rng}" if rng else "the whole history")
     return subprocess.run(argv).returncode
+
+
+def cmd_find_pass(a):
+    """The key of this checks run and, on a push, whether an earlier run already passed with it.
+    Step outputs: `key`, and `reused=true` only when a pass was found. Whatever goes wrong here
+    means that the tests run: it never fails the job and never skips by mistake."""
+    try:
+        tree = gitutil.tree(cwd=a.git_dir)
+        key = passes.pass_key(tree, json.loads(os.environ["CHECKS_INPUTS"]), gitutil.tree(cwd=a.automation_dir))
+        Path(a.record).write_text(json.dumps({"key": key, "tree": tree}) + "\n", encoding="utf-8")
+        _output("key", key)
+        if a.event_name != "push":
+            print(f"pass: tree {tree[:7]} is tested here, and recorded if everything passes")
+            return 0
+        path = passes.workflow_path(os.environ["GITHUB_WORKFLOW_REF"], a.repo)
+        run = passes.find_pass(GitHubForge(a.repo), key, path=path)
+        if run:
+            line = (f"pass: reused from run {run['html_url']} ({run['event']}, {run['head_sha'][:7]}), which tested the "
+                    f"same tree {tree[:7]}: setup, tests and lint are skipped")
+            _summary(line)
+            _output("reused", "true")
+        else:
+            _summary(f"pass: none recorded for tree {tree[:7]}, so everything runs")
+    except Exception as e:  # fail open to testing, never to skipping
+        _emit("warning", f"pass: could not look for a recorded pass, so everything runs: {type(e).__name__}: {e} "
+              "(the caller needs `actions: read`)")
+    return 0
 
 
 # --- reviewers and cleanup -----------------------------------------------
@@ -429,6 +464,14 @@ def main(argv=None) -> int:
     sp.add_argument("--gitleaks", default="gitleaks")
     sp.add_argument("--source", default=".")
     sp.set_defaults(fn=cmd_secret_scan)
+
+    sp = sub.add_parser("find-pass", help="CI: the key of this checks run and, on a push, a recorded pass to reuse")
+    sp.add_argument("--event-name", required=True)
+    sp.add_argument("--repo", required=True, help="owner/name")
+    sp.add_argument("--git-dir", default=".", help="the checkout that is tested")
+    sp.add_argument("--automation-dir", required=True, help="the checkout of the shared automation")
+    sp.add_argument("--record", required=True, help="file to write, uploaded when everything passed")
+    sp.set_defaults(fn=cmd_find_pass)
 
     sp = sub.add_parser("assign-reviewers")
     forge_args(sp)

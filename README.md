@@ -50,13 +50,14 @@ registry wants a token even to read them) calls `checks-packages.yml` instead of
 adds `packages: read` to the permissions of its caller (a called job cannot have more than its
 caller), and has an `.npmrc` that points `@techmirion` at `https://npm.pkg.github.com` and reads
 `${NPM_TOKEN}`. The setup command gets the repo's own workflow token as `NPM_TOKEN` (not the tests
-or the linters): no secret to create. `checks.yml` is the same without the permission, for every
+or the linters): no secret to create. `checks.yml` is the same without that token, for every
 other repo.
 
 ```yaml
 permissions:
   contents: read
   packages: read
+  actions: read  # only for reuse-pass
 jobs:
   checks:
     uses: Techmirion/workflows/.github/workflows/checks-packages.yml@v1
@@ -91,6 +92,36 @@ Format rules (`scripts/tmflow/fmt.py`):
 - no commit carries a `Co-Authored-By:` trailer, merges, reverts and bots included: the `commit-msg` hook refuses it and `checks` fails on it (`tm.py check-trailers`, also usable locally: `python3 scripts/tm.py check-trailers origin/dev..HEAD`);
 - nothing in git or on GitHub names an agent or is authored by one, our own Omicron, Ypsilon and Omega included: see [No agent attribution](#no-agent-attribution);
 - PR body: a line `Fixes #N` or `Refs #N`, or `- [x] No issue needed`.
+
+### A push does not test again what its PR tested
+
+With `reuse-pass: true` (off by default, on in the template) a green run records a pass: an artifact
+`checks-pass-<key>`, kept 14 days. The key is a hash of the git tree that was tested (for a PR, the
+merge commit), all inputs of the caller, and the tree of this repo at `workflows-ref`. A push whose
+key has a pass from a successful run of the same workflow file skips setup, tests and lint and says
+which run it reused; gitleaks, attribution and the format checks always run. With no pass, or when
+the lookup fails, everything runs. PRs are always tested.
+
+| Push | Result |
+|---|---|
+| merge of a PR, base not moved since its last green run | reused |
+| the release merge into `main`, after its PR's green run | reused |
+| `dev` fast-forwarded to `main` by `release` | reused |
+| base moved since the PR's run, or the PR's run not finished or not green | tested |
+| a direct push of new content; a pass older than 14 days; `v1` moved in between | tested |
+
+The same tree means the same `.github/` and the same lockfiles, so they need no rule of their own.
+What is not in the tree is not in the key: do not turn it on where the tests depend on the branch
+name, the git history or a live service. The caller allows `actions: read`:
+
+```yaml
+permissions:
+  contents: read
+  actions: read  # reuse-pass: finds the run that already tested this tree
+```
+
+`checks.yml` and `checks-packages.yml` name no permissions of their own and use what the caller
+allows, so a caller always sets `permissions`.
 
 ## No agent attribution
 

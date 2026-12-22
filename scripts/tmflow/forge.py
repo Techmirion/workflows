@@ -115,6 +115,14 @@ class GitHubForge:
     def release_exists(self, tag: str) -> bool:
         return self._req("GET", self._r(f"/releases/tags/{urllib.parse.quote(tag)}"), missing_ok=True) is not None
 
+    def artifacts(self, name: str) -> list[dict]:
+        """The Actions artifacts with exactly this name (needs actions: read)."""
+        q = urllib.parse.urlencode({"name": name, "per_page": "100"})
+        return (self._req("GET", self._r(f"/actions/artifacts?{q}")) or {}).get("artifacts") or []
+
+    def workflow_run(self, run_id: int) -> dict | None:
+        return self._req("GET", self._r(f"/actions/runs/{run_id}"), missing_ok=True)
+
     def bot_identity(self, app_slug: str | None):
         if not app_slug:
             return None

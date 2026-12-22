@@ -35,6 +35,11 @@ def test_reusable_workflows_exist_and_are_workflow_call(name):
 @pytest.mark.parametrize("path", ALL, ids=lambda p: str(p.relative_to(ROOT)))
 def test_permissions_are_explicit(path):
     doc = load(path)
+    if path in (WF / "checks.yml", WF / "checks-packages.yml"):
+        # they take the caller's: asking for actions: read would stop callers that do not allow it
+        assert "permissions" not in doc and "permissions" not in doc["jobs"]["checks"]
+        assert "No `permissions` here" in path.read_text()
+        return
     assert "permissions" in doc, "top-level permissions missing"
     for job_id, job in doc["jobs"].items():
         if "uses" not in job:
@@ -219,12 +224,33 @@ def test_checks_packages_is_checks_plus_the_package_token():
     b = (WF / "checks-packages.yml").read_text()
     drop = lambda text: [l for l in text.splitlines() if not l.lstrip().startswith("#")]
     extra = [l for l in drop(b) if l not in drop(a)]
-    assert sorted(x.strip() for x in extra) == sorted([
-        "packages: read", "packages: read", "NPM_TOKEN: ${{ secrets.NPM_TOKEN || github.token }}"])
+    assert [x.strip() for x in extra] == ["NPM_TOKEN: ${{ secrets.NPM_TOKEN || github.token }}"]
     assert [l for l in drop(a) if l not in drop(b)] == ["          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}"]
-    doc = load(WF / "checks-packages.yml")
-    job = doc["jobs"]["checks"]
-    assert doc["permissions"] == job["permissions"] == {"contents": "read", "packages": "read"}
+
+
+@pytest.mark.parametrize("name", ["checks", "checks-packages"])
+def test_a_reused_pass_skips_the_tests_and_never_the_checks(name):
+    doc = load(WF / f"{name}.yml")
+    assert on(doc)["workflow_call"]["inputs"]["reuse-pass"]["default"] is False
+    steps = doc["jobs"]["checks"]["steps"]
+    names = [s["name"].split(" (")[0] for s in steps]
+    guarded = [n for n, s in zip(names, steps) if "steps.pass.outputs.reused != 'true'" in s.get("if", "")]
+    assert guarded == ["Set up Python", "Set up Node", "Setup", "Tests", "Lint", "Record the pass"]
+    look = next(s for s in steps if s.get("id") == "pass")
+    assert look["if"] == "inputs.reuse-pass" and look["continue-on-error"] is True
+    assert steps.index(look) < names.index("Set up Python")
+    record = steps[-1]  # last: every other step has passed
+    assert "success()" in record["if"] and "inputs.reuse-pass" in record["if"]
+    assert record["continue-on-error"] is True and record["with"]["retention-days"] == 14
+    # the job token goes to the lookup, and to the setup command of checks-packages only
+    holders = [n for n, s in zip(names, steps) if "github.token" in str(s.get("env", ""))]
+    assert holders == ["Look for a recorded pass of this tree"] + (["Setup"] if name == "checks-packages" else [])
+
+
+def test_checks_template_reuses_passes_and_may_read_them():
+    doc = load(TPL / "checks.yml")
+    assert doc["permissions"] == {"contents": "read", "actions": "read"}
+    assert doc["jobs"]["checks"]["with"]["reuse-pass"] is True
 
 
 # --- sanitize (git.md 5: no agent attribution) --------------------------------
