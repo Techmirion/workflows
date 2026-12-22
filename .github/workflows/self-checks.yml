@@ -4,6 +4,7 @@ name: self-checks
 on:
   pull_request:
     branches: [dev, main]
+    # `edited` is here only for a PR that moves to another base: see the job's `if`
     types: [opened, synchronize, reopened, edited]
   push:
     branches: [dev, main]
@@ -12,15 +13,22 @@ permissions:
   contents: read
 
 concurrency:
-  group: checks-${{ github.event.pull_request.number || github.sha }}
+  # An edit of the PR's text gets a group of its own: its run skips the job, and must not cancel a real one.
+  group: >-
+    checks-${{ github.event.pull_request.number || github.sha }}-${{
+    github.event.action == 'edited' && !github.event.changes.base.ref.from && github.run_id || 'code' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   checks:
+    # Not for an edit of the title or body (pr-text.yml checks those), unless the base changed too.
+    # Keep this here: a skipped caller job starts no runner and leaves the result `checks / checks` as it is.
+    if: github.event.action != 'edited' || github.event.changes.base.ref.from
     uses: ./.github/workflows/checks.yml
     with:
       setup-command: python3 -m pip install --user -r requirements-dev.txt
       test-command: python3 -m pytest -q
       lint-command: sh scripts/lint.sh
+      block-on-pr-text: false
       workflows-repo: ${{ github.repository }}
       workflows-ref: ${{ github.event.pull_request.head.sha || github.sha }}

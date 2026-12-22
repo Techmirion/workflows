@@ -41,32 +41,41 @@ def commit_problems(rng: str, cwd: str | None = None) -> list[str]:
     return problems
 
 
-def pr_problems(event: dict, cwd: str | None = None) -> list[str]:
-    pr = event["pull_request"]
+def pr_text_problems(pr: dict) -> list[str]:
+    """The format of a PR's title and body: all that an edit of the text can change."""
     head, base = pr["head"]["ref"], pr["base"]["ref"]
     title, body = pr.get("title") or "", pr.get("body") or ""
     user = (pr.get("user") or {}).get("login")
     view = {"head": head, "base": base}
     dependabot = head.startswith("dependabot/") or user == "dependabot[bot]"
-    sync, release = is_sync_pr(view), is_release_pr(view)
     problems: list[str] = []
-    if dependabot or sync:
+    if dependabot or is_sync_pr(view):
         return problems
-    if release:
+    if is_release_pr(view):
         if not fmt.RELEASE_TITLE_RE.match(title):
             problems.append("a release PR (dev -> main) is titled `release: vX.Y.Z <summary>`")
         if fmt.version_from_body(body) is None:
             problems.append("a release PR needs a `Version: vX.Y.Z` line in its body")
         return problems
-    problems += fmt.check_branch(head)
     problems += fmt.check_title(title)
     if fmt.RELEASE_TITLE_RE.match(title):
         problems.append("`release:` titles are only for the release PR from dev into main")
+    return problems + fmt.check_body(body, branch_issue=fmt.issue_from_branch(head))
+
+
+def pr_problems(event: dict, cwd: str | None = None) -> list[str]:
+    pr = event["pull_request"]
+    head, base = pr["head"]["ref"], pr["base"]["ref"]
+    user = (pr.get("user") or {}).get("login")
+    view = {"head": head, "base": base}
+    problems = pr_text_problems(pr)
+    if head.startswith("dependabot/") or user == "dependabot[bot]" or is_sync_pr(view) or is_release_pr(view):
+        return problems
+    problems += fmt.check_branch(head)
     if base == "main" and not head.startswith("hotfix/"):
         problems.append(f"only release PRs (from dev) and hotfix/* PRs go into main, not `{head}`")
     if base not in ("dev", "main"):
         problems.append(f"PRs go into dev (or a hotfix into main), not `{base}`")
-    problems += fmt.check_body(body, branch_issue=fmt.issue_from_branch(head))
     base_sha, head_sha = pr["base"].get("sha"), pr["head"].get("sha")
     if not base_sha or not head_sha:
         problems.append("the event has no base or head commit: commits not checked")
@@ -121,24 +130,27 @@ def trailer_problems(rng: str, cwd: str | None = None) -> list[str]:
     return problems
 
 
+def pr_text_agent_problems(pr: dict) -> list[str]:
+    """A PR title or body that names the agent that did the work (git.md 6)."""
+    return (fmt.check_no_agent(pr.get("title") or "", what="the PR title")
+            + fmt.check_no_agent(pr.get("body") or "", what="the PR body"))
+
+
 def pr_agent_problems(pr: dict) -> list[str]:
-    """A PR title or body that names the agent that did the work, a head branch named for an
-    agent, or a PR opened by an agent's account (git.md 4, 5, 6)."""
+    """A head branch named for an agent, or a PR opened by an agent's account (git.md 4, 5)."""
     login = (pr.get("user") or {}).get("login") or ""
     head = (pr.get("head") or {}).get("ref") or ""
-    return (fmt.check_no_agent(pr.get("title") or "", what="the PR title")
-            + fmt.check_no_agent(pr.get("body") or "", what="the PR body")
-            + fmt.check_branch_agent(head)
-            + fmt.check_author(login, what="the PR's author"))
+    return fmt.check_branch_agent(head) + fmt.check_author(login, what="the PR's author")
 
 
-def event_trailer_problems(event_name: str, event: dict, cwd: str | None = None) -> list[str]:
-    """`trailer_problems` over the commits of a PR or a push, and `pr_agent_problems` over
-    the PR. Fails closed: commits that cannot be read are a problem too."""
+def event_trailer_problems(event_name: str, event: dict, cwd: str | None = None, *, pr_text: bool = True) -> list[str]:
+    """`trailer_problems` over the commits of a PR or a push, `pr_agent_problems` over the PR and,
+    unless `pr_text` is False, `pr_text_agent_problems` over its title and body. Fails closed:
+    commits that cannot be read are a problem too."""
     pre: list[str] = []
     if event_name in ("pull_request", "pull_request_target") and "pull_request" in event:
         pr = event["pull_request"]
-        pre = pr_agent_problems(pr)
+        pre = (pr_text_agent_problems(pr) if pr_text else []) + pr_agent_problems(pr)
         base_sha, head_sha = pr["base"].get("sha"), pr["head"].get("sha")
         if not base_sha or not head_sha:
             return pre + ["the event has no base or head commit: the trailers could not be checked"]

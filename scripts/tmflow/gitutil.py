@@ -28,6 +28,11 @@ def rev(ref: str, cwd: str | None = None) -> str:
     return git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", cwd=cwd).strip()
 
 
+def tree(ref: str = "HEAD", cwd: str | None = None) -> str:
+    """The sha of a commit's tree: the same for two commits with exactly the same files."""
+    return git("rev-parse", "--verify", "--quiet", f"{ref}^{{tree}}", cwd=cwd).strip()
+
+
 def try_rev(ref: str, cwd: str | None = None) -> str | None:
     p = subprocess.run(
         ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],

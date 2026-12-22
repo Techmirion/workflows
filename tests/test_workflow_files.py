@@ -8,7 +8,7 @@ import yaml
 from conftest import ROOT
 from tmflow import fmt, labels
 
-REUSABLE = ["checks", "checks-packages", "assign-reviewers", "cleanup", "release-pr", "release", "sync-dev", "sanitize"]
+REUSABLE = ["checks", "checks-packages", "pr-text", "assign-reviewers", "cleanup", "release-pr", "release", "sync-dev", "sanitize"]
 WF = ROOT / ".github" / "workflows"
 TPL = ROOT / "templates" / ".github" / "workflows"
 ALL = sorted(WF.glob("*.yml")) + sorted(TPL.glob("*.yml"))
@@ -35,6 +35,11 @@ def test_reusable_workflows_exist_and_are_workflow_call(name):
 @pytest.mark.parametrize("path", ALL, ids=lambda p: str(p.relative_to(ROOT)))
 def test_permissions_are_explicit(path):
     doc = load(path)
+    if path in (WF / "checks.yml", WF / "checks-packages.yml"):
+        # they take the caller's: asking for actions: read would stop callers that do not allow it
+        assert "permissions" not in doc and "permissions" not in doc["jobs"]["checks"]
+        assert "No `permissions` here" in path.read_text()
+        return
     assert "permissions" in doc, "top-level permissions missing"
     for job_id, job in doc["jobs"].items():
         if "uses" not in job:
@@ -102,11 +107,69 @@ def test_template_triggers():
     assert set(on(load(TPL / "checks.yml"))) == {"pull_request", "push"}
     assert on(load(TPL / "checks.yml"))["push"]["branches"] == ["dev", "main"]
     assert "edited" in on(load(TPL / "checks.yml"))["pull_request"]["types"]
+    assert on(load(TPL / "pr-text.yml")) == {
+        "pull_request": {"branches": ["dev", "main"], "types": ["opened", "edited", "reopened"]}}
     assert "pull_request_target" in on(load(TPL / "assign-reviewers.yml"))
     assert on(load(TPL / "cleanup.yml"))["pull_request"]["types"] == ["closed"]
     assert "workflow_dispatch" in on(load(TPL / "release-pr.yml"))
     assert on(load(TPL / "release.yml"))["push"]["branches"] == ["main"]
     assert on(load(TPL / "sync-dev.yml"))["push"]["branches"] == ["main"]
+
+
+@pytest.mark.parametrize("path", [TPL / "checks.yml", WF / "self-checks.yml"], ids=lambda p: p.name)
+def test_a_text_edit_runs_no_tests_and_a_new_base_does(path):
+    doc = load(path)
+    job = doc["jobs"]["checks"]
+    assert job["if"] == "github.event.action != 'edited' || github.event.changes.base.ref.from"
+    assert job["with"]["block-on-pr-text"] is False
+    # the skipped run is in no group of a real run, so it cannot cancel one
+    group = doc["concurrency"]["group"]
+    assert group == ("checks-${{ github.event.pull_request.number || github.sha }}-${{ github.event.action == 'edited' "
+                     "&& !github.event.changes.base.ref.from && github.run_id || 'code' }}")
+
+
+@pytest.mark.parametrize("path", [TPL / "pr-text.yml", WF / "self-pr-text.yml"], ids=lambda p: p.name)
+def test_pr_text_has_its_own_check_and_group(path):
+    doc = load(path)
+    assert list(doc["jobs"]) == ["pr-text"]
+    assert doc["concurrency"]["group"] == "pr-text-${{ github.event.pull_request.number }}"
+    assert on(doc) == on(load(TPL / "pr-text.yml"))
+
+
+def test_pr_text_only_reads_the_event():
+    job = load(WF / "pr-text.yml")["jobs"]["pr-text"]
+    assert len(job["steps"]) == 2
+    assert job["steps"][0]["with"]["repository"] == "${{ inputs.workflows-repo }}"
+    assert "check-pr-text" in job["steps"][1]["run"]
+
+
+def test_checks_block_on_pr_text_unless_the_caller_says_otherwise():
+    for name in ("checks", "checks-packages"):
+        doc = load(WF / f"{name}.yml")
+        assert on(doc)["workflow_call"]["inputs"]["block-on-pr-text"]["default"] is True
+
+
+def test_only_the_checks_may_run_on_the_team_runner():
+    """tm-ci is for private repos: chosen only on `private == true`, so a missing value is not enough."""
+    picks = {"checks", "checks-packages", "pr-text"}
+    for name in REUSABLE:
+        doc = load(WF / f"{name}.yml")
+        default = on(doc)["workflow_call"]["inputs"]["runs-on"]["default"]
+        for job in doc["jobs"].values():
+            if name in picks:
+                assert default == ""
+                assert job["runs-on"] == ("${{ inputs.runs-on || (github.event.repository.private == true "
+                                          "&& 'tm-ci' || 'ubuntu-latest') }}")
+            else:  # these carry secrets or write to the repo
+                assert default.startswith("ubuntu-") and job["runs-on"] == "${{ inputs.runs-on }}"
+    for path in ALL:
+        for job in load(path)["jobs"].values():
+            assert "tm-ci" not in str(job.get("with", "")), path
+
+
+def test_checks_templates_say_how_to_opt_out_of_the_team_runner():
+    for name in ("checks", "pr-text"):
+        assert "`runs-on: ubuntu-latest` here opts it out" in (TPL / f"{name}.yml").read_text()
 
 
 def test_sync_dev_is_not_copied_by_repo_init():
@@ -219,12 +282,33 @@ def test_checks_packages_is_checks_plus_the_package_token():
     b = (WF / "checks-packages.yml").read_text()
     drop = lambda text: [l for l in text.splitlines() if not l.lstrip().startswith("#")]
     extra = [l for l in drop(b) if l not in drop(a)]
-    assert sorted(x.strip() for x in extra) == sorted([
-        "packages: read", "packages: read", "NPM_TOKEN: ${{ secrets.NPM_TOKEN || github.token }}"])
+    assert [x.strip() for x in extra] == ["NPM_TOKEN: ${{ secrets.NPM_TOKEN || github.token }}"]
     assert [l for l in drop(a) if l not in drop(b)] == ["          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}"]
-    doc = load(WF / "checks-packages.yml")
-    job = doc["jobs"]["checks"]
-    assert doc["permissions"] == job["permissions"] == {"contents": "read", "packages": "read"}
+
+
+@pytest.mark.parametrize("name", ["checks", "checks-packages"])
+def test_a_reused_pass_skips_the_tests_and_never_the_checks(name):
+    doc = load(WF / f"{name}.yml")
+    assert on(doc)["workflow_call"]["inputs"]["reuse-pass"]["default"] is False
+    steps = doc["jobs"]["checks"]["steps"]
+    names = [s["name"].split(" (")[0] for s in steps]
+    guarded = [n for n, s in zip(names, steps) if "steps.pass.outputs.reused != 'true'" in s.get("if", "")]
+    assert guarded == ["Set up Python", "Set up Node", "Setup", "Tests", "Lint", "Record the pass"]
+    look = next(s for s in steps if s.get("id") == "pass")
+    assert look["if"] == "inputs.reuse-pass" and look["continue-on-error"] is True
+    assert steps.index(look) < names.index("Set up Python")
+    record = steps[-1]  # last: every other step has passed
+    assert "success()" in record["if"] and "inputs.reuse-pass" in record["if"]
+    assert record["continue-on-error"] is True and record["with"]["retention-days"] == 14
+    # the job token goes to the lookup, and to the setup command of checks-packages only
+    holders = [n for n, s in zip(names, steps) if "github.token" in str(s.get("env", ""))]
+    assert holders == ["Look for a recorded pass of this tree"] + (["Setup"] if name == "checks-packages" else [])
+
+
+def test_checks_template_reuses_passes_and_may_read_them():
+    doc = load(TPL / "checks.yml")
+    assert doc["permissions"] == {"contents": "read", "actions": "read"}
+    assert doc["jobs"]["checks"]["with"]["reuse-pass"] is True
 
 
 # --- sanitize (git.md 5: no agent attribution) --------------------------------
