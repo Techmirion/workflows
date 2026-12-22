@@ -30,6 +30,7 @@ jobs:
     if: github.event.action != 'edited' || github.event.changes.base.ref.from
     uses: Techmirion/workflows/.github/workflows/checks.yml@v1
     with:
+      # A private repo runs on the team runner by itself; `runs-on: ubuntu-latest` here opts it out.
       setup-command: ""
       test-command: "python3 -m pytest -q"
       lint-command: ""

@@ -94,6 +94,24 @@ Format rules (`scripts/tmflow/fmt.py`):
 - nothing in git or on GitHub names an agent or is authored by one, our own Omicron, Ypsilon and Omega included: see [No agent attribution](#no-agent-attribution);
 - PR body: a line `Fixes #N` or `Refs #N`, or `- [x] No issue needed`.
 
+### Which runner
+
+`checks`, `checks-packages` and `pr-text` pick their runner: a private repo runs on the team's own
+runner (label `tm-ci`), a public one on GitHub's `ubuntu-latest`. The team runner is chosen only when
+the event says that the repo is private, so a public repo never lands on it. The other workflows
+carry secrets or write to the repo, and always run on GitHub's runners.
+
+The team runner has no sudo and no apt, and its system is read-only: `sudo …`, `apt-get install` or
+`playwright install --with-deps` fail there. A repo that needs them opts out with one line, in the
+`with:` of the caller:
+
+```yaml
+      runs-on: ubuntu-latest
+```
+
+It takes one job at a time. When it is down or busy, jobs wait in the queue; they do not move to
+GitHub's runners by themselves.
+
 ### An edit of the PR text does not run the tests
 
 `pr-text.yml` checks the title and body under its own check, `pr-text / pr-text`, in its own

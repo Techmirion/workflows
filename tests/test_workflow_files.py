@@ -149,6 +149,29 @@ def test_checks_block_on_pr_text_unless_the_caller_says_otherwise():
         assert on(doc)["workflow_call"]["inputs"]["block-on-pr-text"]["default"] is True
 
 
+def test_only_the_checks_may_run_on_the_team_runner():
+    """tm-ci is for private repos: chosen only on `private == true`, so a missing value is not enough."""
+    picks = {"checks", "checks-packages", "pr-text"}
+    for name in REUSABLE:
+        doc = load(WF / f"{name}.yml")
+        default = on(doc)["workflow_call"]["inputs"]["runs-on"]["default"]
+        for job in doc["jobs"].values():
+            if name in picks:
+                assert default == ""
+                assert job["runs-on"] == ("${{ inputs.runs-on || (github.event.repository.private == true "
+                                          "&& 'tm-ci' || 'ubuntu-latest') }}")
+            else:  # these carry secrets or write to the repo
+                assert default.startswith("ubuntu-") and job["runs-on"] == "${{ inputs.runs-on }}"
+    for path in ALL:
+        for job in load(path)["jobs"].values():
+            assert "tm-ci" not in str(job.get("with", "")), path
+
+
+def test_checks_templates_say_how_to_opt_out_of_the_team_runner():
+    for name in ("checks", "pr-text"):
+        assert "`runs-on: ubuntu-latest` here opts it out" in (TPL / f"{name}.yml").read_text()
+
+
 def test_sync_dev_is_not_copied_by_repo_init():
     """A repo on the full flow syncs through release; running both would race."""
     from tmflow import repoinit

@@ -19,4 +19,5 @@ jobs:
   pr-text:
     uses: Techmirion/workflows/.github/workflows/pr-text.yml@v1
     with:
+      # A private repo runs on the team runner by itself; `runs-on: ubuntu-latest` here opts it out.
       workflows-ref: v1
