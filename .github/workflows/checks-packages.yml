@@ -1,7 +1,7 @@
 # Reusable workflow: checks.yml for a repo that installs the public Kanon packages (@techmirion/* on
 # GitHub Packages). The registry wants a token even to read public packages, and the workflow token
-# only has one with `packages: read`, which a called job can only have when its caller allows it too,
-# so this is a file of its own: checks.yml stays as it is for every other caller. Keep the two in
+# only has one when the caller allows `packages: read`. Only this file hands that token to the setup
+# command: checks.yml stays as it is for every other caller. Keep the two in
 # step (a test compares them). Tests, lint, gitleaks and the format checks (git.md 6 and 14).
 # Callers run it on every PR into dev or main and on every push to dev and main.
 # Tests, lint, gitleaks and attribution (a Co-Authored-By trailer, a line naming the agent, an agent
@@ -32,6 +32,19 @@ on:
         description: Node version for actions/setup-node. Empty uses the runner's node.
         type: string
         default: ""
+      reuse-pass:
+        description: >-
+          On a push, skip setup, tests and lint when a green run of the same workflow already tested
+          exactly this tree with these inputs. The caller needs `actions: read`; without it, all runs.
+        type: boolean
+        default: false
+      block-on-pr-text:
+        description: >-
+          Fail when the PR title or body names an agent. Set it to false in a repo that has the
+          `pr-text` caller, which fails instead: here it then only warns, so that this check does not
+          stay red after the text is corrected (an edit does not run it again).
+        type: boolean
+        default: true
       gitleaks-version:
         description: Version of the gitleaks binary.
         type: string
@@ -45,9 +58,11 @@ on:
         type: string
         default: v1
       runs-on:
-        description: Runner label.
+        description: >-
+          Runner label. Empty picks it: the team runner (tm-ci) for a private repo, ubuntu-latest for a
+          public one. `ubuntu-latest` opts a private repo out.
         type: string
-        default: ubuntu-24.04
+        default: ""
       timeout-minutes:
         description: Job timeout.
         type: number
@@ -62,18 +77,16 @@ on:
           Not passed to the tests or the linters.
         required: false
 
-permissions:
-  contents: read
-  packages: read
+# No `permissions` here or on the job: the token gets what the caller allows, `contents: read`,
+# `packages: read` and, for reuse-pass, `actions: read`. Asking for actions: read here would stop every
+# caller that does not allow it from starting.
 
 jobs:
   checks:
     name: checks
-    runs-on: ${{ inputs.runs-on }}
+    # The team runner only when GitHub says the repo is private; anything else, a missing value too, is GitHub's.
+    runs-on: ${{ inputs.runs-on || (github.event.repository.private == true && 'tm-ci' || 'ubuntu-latest') }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
-    permissions:
-      contents: read
-      packages: read
     steps:
       - name: Check out the repo (the merge result, for a PR)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -90,20 +103,32 @@ jobs:
           path: wf
           persist-credentials: false
 
+      - name: Look for a recorded pass of this tree (reuse-pass)
+        id: pass
+        if: inputs.reuse-pass
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          CHECKS_INPUTS: ${{ toJSON(inputs) }}
+        run: >-
+          python3 wf/scripts/tm.py find-pass --event-name "$GITHUB_EVENT_NAME" --repo "$REPO"
+          --git-dir repo --automation-dir wf --record "$RUNNER_TEMP/checks-pass.json"
+
       - name: Set up Python
-        if: inputs.python-version != ''
+        if: steps.pass.outputs.reused != 'true' && inputs.python-version != ''
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ inputs.python-version }}
 
       - name: Set up Node
-        if: inputs.node-version != ''
+        if: steps.pass.outputs.reused != 'true' && inputs.node-version != ''
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ inputs.node-version }}
 
       - name: Setup
-        if: inputs.setup-command != ''
+        if: steps.pass.outputs.reused != 'true' && inputs.setup-command != ''
         working-directory: repo
         env:
           CMD: ${{ inputs.setup-command }}
@@ -112,14 +137,14 @@ jobs:
         run: bash -eo pipefail -c "$CMD"
 
       - name: Tests
-        if: inputs.test-command != ''
+        if: steps.pass.outputs.reused != 'true' && inputs.test-command != ''
         working-directory: repo
         env:
           CMD: ${{ inputs.test-command }}
         run: bash -eo pipefail -c "$CMD"
 
       - name: Lint
-        if: ${{ !cancelled() && inputs.lint-command != '' }}
+        if: ${{ !cancelled() && steps.pass.outputs.reused != 'true' && inputs.lint-command != '' }}
         working-directory: repo
         env:
           CMD: ${{ inputs.lint-command }}
@@ -136,12 +161,28 @@ jobs:
 
       - name: Attribution (Co-Authored-By, agent lines, agent authors, committers and taggers fail the check)
         if: ${{ !cancelled() }}
+        env:
+          PR_TEXT: ${{ inputs.block-on-pr-text && 'fail' || 'warn' }}
         run: >-
           python3 wf/scripts/tm.py check-trailers --event "$GITHUB_EVENT_PATH"
-          --event-name "$GITHUB_EVENT_NAME" --git-dir repo
+          --event-name "$GITHUB_EVENT_NAME" --git-dir repo --pr-text "$PR_TEXT"
 
       - name: Format checks (warnings, never blocking)
         if: ${{ !cancelled() }}
         run: >-
           python3 wf/scripts/tm.py check-format --event "$GITHUB_EVENT_PATH"
           --event-name "$GITHUB_EVENT_NAME" --git-dir repo
+
+      # Only when every step above passed, and only by a run that did the testing: a reused pass is
+      # not recorded again, so it ends 14 days after the tests really ran.
+      - name: Record the pass
+        if: >-
+          ${{ success() && inputs.reuse-pass && steps.pass.outputs.key != ''
+          && steps.pass.outputs.reused != 'true' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checks-pass-${{ steps.pass.outputs.key }}
+          path: ${{ runner.temp }}/checks-pass.json
+          retention-days: 14
+          overwrite: true

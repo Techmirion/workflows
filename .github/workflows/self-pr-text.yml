@@ -1,0 +1,22 @@
+# This repo's own check of PR titles and bodies (see pr-text.yml).
+name: self-pr-text
+
+on:
+  pull_request:
+    branches: [dev, main]
+    types: [opened, edited, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  # Its own group, so it never cancels a `checks` run; the newest text wins.
+  group: pr-text-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-text:
+    uses: ./.github/workflows/pr-text.yml
+    with:
+      workflows-repo: ${{ github.repository }}
+      workflows-ref: ${{ github.event.pull_request.head.sha }}

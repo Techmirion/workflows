@@ -8,9 +8,9 @@ What is here:
 
 | Path | What it is |
 |---|---|
-| `.github/workflows/{checks,assign-reviewers,cleanup,release-pr,release,sync-dev,sanitize}.yml` | the reusable workflows (`on: workflow_call`) |
+| `.github/workflows/{checks,checks-packages,pr-text,assign-reviewers,cleanup,release-pr,release,sync-dev,sanitize}.yml` | the reusable workflows (`on: workflow_call`) |
 | `.github/workflows/self-*.yml` | this repo's own callers of the same workflows |
-| `templates/` | ready-to-copy files for a repo: the six caller workflows (`sanitize.yml` included), PR template, issue forms, CODEOWNERS, dependabot, pre-commit config, the `.gitignore` block of section 11, a `LICENSE` for private (proprietary) and public (MIT) repos, a `.env.example` stub, `AGENTS.md` with a one-line `CLAUDE.md` that imports it, and `claude/`: the Claude Code `settings.json` and PreToolUse hook that refuse agent attribution (installed as `.claude/`) |
+| `templates/` | ready-to-copy files for a repo: the caller workflows (`sanitize.yml` included), PR template, issue forms, CODEOWNERS, dependabot, pre-commit config, the `.gitignore` block of section 11, a `LICENSE` for private (proprietary) and public (MIT) repos, a `.env.example` stub, `AGENTS.md` with a one-line `CLAUDE.md` that imports it, and `claude/`: the Claude Code `settings.json` and PreToolUse hook that refuse agent attribution (installed as `.claude/`) |
 | `hooks/` | the git hooks: `pre-commit` (gitleaks), `prepare-commit-msg` (adds `(#N)`), `commit-msg` (checks the format, refuses `Co-Authored-By:`, lines naming the agent, an agent as author or committer, and a branch named for an agent) |
 | `.pre-commit-hooks.yaml` | the same hooks, for `pre-commit` |
 | `labels.json` | the one label set (section 13), plus `wip` (section 6) |
@@ -50,13 +50,14 @@ registry wants a token even to read them) calls `checks-packages.yml` instead of
 adds `packages: read` to the permissions of its caller (a called job cannot have more than its
 caller), and has an `.npmrc` that points `@techmirion` at `https://npm.pkg.github.com` and reads
 `${NPM_TOKEN}`. The setup command gets the repo's own workflow token as `NPM_TOKEN` (not the tests
-or the linters): no secret to create. `checks.yml` is the same without the permission, for every
+or the linters): no secret to create. `checks.yml` is the same without that token, for every
 other repo.
 
 ```yaml
 permissions:
   contents: read
   packages: read
+  actions: read  # only for reuse-pass
 jobs:
   checks:
     uses: Techmirion/workflows/.github/workflows/checks-packages.yml@v1
@@ -64,7 +65,8 @@ jobs:
 
 | Caller | Trigger | Does |
 |---|---|---|
-| `checks.yml` | PR into dev or main (opened, synchronize, reopened, edited); push to dev or main | tests, lint, gitleaks, attribution (these fail): `Co-Authored-By:` trailers and lines naming the agent in the new commits, their tags and the PR title and body, an agent or operator as author, committer or tagger, a branch or PR opened under an agent's name; format checks of branch, commits, PR title and body as **warnings** |
+| `checks.yml` | PR into dev or main (opened, synchronize, reopened, or moved to another base); push to dev or main | tests, lint, gitleaks, attribution (these fail): `Co-Authored-By:` trailers and lines naming the agent in the new commits, their tags and the PR title and body, an agent or operator as author, committer or tagger, a branch or PR opened under an agent's name; format checks of branch, commits, PR title and body as **warnings** |
+| `pr-text.yml` | PR into dev or main (opened, edited, reopened) | the PR title and body only: a line naming the agent fails, the format warns. No tests, no checkout of the repo |
 | `assign-reviewers.yml` | `pull_request_target` opened, reopened | requests the owner from CODEOWNERS, or the deputy when the owner wrote the PR |
 | `cleanup.yml` | PR closed and merged | deletes the head branch; never `dev`, `main`, the default branch, a fork's branch, or a branch with commits that were not merged |
 | `release-pr.yml` | by hand (Actions tab or the hub) with a version | refuses unless main is an ancestor of dev and the version is above the last tag; opens `release: vX.Y.Z <summary>` with `Version: vX.Y.Z`, the merged PRs and one `Fixes #N` per completed issue (reverted PRs left out) |
@@ -91,6 +93,68 @@ Format rules (`scripts/tmflow/fmt.py`):
 - no commit carries a `Co-Authored-By:` trailer, merges, reverts and bots included: the `commit-msg` hook refuses it and `checks` fails on it (`tm.py check-trailers`, also usable locally: `python3 scripts/tm.py check-trailers origin/dev..HEAD`);
 - nothing in git or on GitHub names an agent or is authored by one, our own Omicron, Ypsilon and Omega included: see [No agent attribution](#no-agent-attribution);
 - PR body: a line `Fixes #N` or `Refs #N`, or `- [x] No issue needed`.
+
+### Which runner
+
+`checks`, `checks-packages` and `pr-text` pick their runner: a private repo runs on the team's own
+runner (label `tm-ci`), a public one on GitHub's `ubuntu-latest`. The team runner is chosen only when
+the event says that the repo is private, so a public repo never lands on it. The other workflows
+carry secrets or write to the repo, and always run on GitHub's runners.
+
+The team runner has no sudo and no apt, and its system is read-only: `sudo …`, `apt-get install` or
+`playwright install --with-deps` fail there. A repo that needs them opts out with one line, in the
+`with:` of the caller:
+
+```yaml
+      runs-on: ubuntu-latest
+```
+
+It takes one job at a time. When it is down or busy, jobs wait in the queue; they do not move to
+GitHub's runners by themselves.
+
+### An edit of the PR text does not run the tests
+
+`pr-text.yml` checks the title and body under its own check, `pr-text / pr-text`, in its own
+concurrency group. The two callers go together: `checks.yml` passes `block-on-pr-text: false`, so
+`checks` only warns about the text. If it failed there, it would stay red after the text was
+corrected, because the edit does not run it again. A repo without the `pr-text` caller leaves the
+input out, and `checks` fails on the text as before.
+
+`checks.yml` still lists `edited`, because moving a PR to another base sends no other event, and
+that needs the full checks. Its job runs for an `edited` event only when the base changed. For any
+other edit GitHub shows a skipped run: it starts no runner, has a concurrency group of its own (so
+it cancels nothing) and leaves the result of `checks / checks` as it was. Both conditions, on
+`concurrency` and on the job, belong in the caller; copy them from the template.
+
+### A push does not test again what its PR tested
+
+With `reuse-pass: true` (off by default, on in the template) a green run records a pass: an artifact
+`checks-pass-<key>`, kept 14 days. The key is a hash of the git tree that was tested (for a PR, the
+merge commit), all inputs of the caller, and the tree of this repo at `workflows-ref`. A push whose
+key has a pass from a successful run of the same workflow file skips setup, tests and lint and says
+which run it reused; gitleaks, attribution and the format checks always run. With no pass, or when
+the lookup fails, everything runs. PRs are always tested.
+
+| Push | Result |
+|---|---|
+| merge of a PR, base not moved since its last green run | reused |
+| the release merge into `main`, after its PR's green run | reused |
+| `dev` fast-forwarded to `main` by `release` | reused |
+| base moved since the PR's run, or the PR's run not finished or not green | tested |
+| a direct push of new content; a pass older than 14 days; `v1` moved in between | tested |
+
+The same tree means the same `.github/` and the same lockfiles, so they need no rule of their own.
+What is not in the tree is not in the key: do not turn it on where the tests depend on the branch
+name, the git history or a live service. The caller allows `actions: read`:
+
+```yaml
+permissions:
+  contents: read
+  actions: read  # reuse-pass: finds the run that already tested this tree
+```
+
+`checks.yml` and `checks-packages.yml` name no permissions of their own and use what the caller
+allows, so a caller always sets `permissions`.
 
 ## No agent attribution
 
@@ -129,8 +193,9 @@ Where it is enforced:
 | Where | What it refuses |
 |---|---|
 | `commit-msg` hook | agent lines and `Co-Authored-By:` in the message; the author and committer git resolves (`user.name`/`user.email`, `--author`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*`); a commit on an agent-named branch |
-| `checks` (`tm.py check-trailers`, blocking) | agent lines and trailers in every new commit, agent or operator authors, committers and taggers (annotated tags on the new commits), agent lines in the PR title and body, an agent-named head branch, a PR opened by an agent's account |
-| `tm.py doctor` | the same, before the push (codes C3, C6, A2, A3, B3), and the identity the clone is set to commit as |
+| `checks` (`tm.py check-trailers`, blocking) | agent lines and trailers in every new commit, agent or operator authors, committers and taggers (annotated tags on the new commits), agent lines in the PR title and body (only a warning where `pr-text` does it), an agent-named head branch, a PR opened by an agent's account |
+| `pr-text` (`tm.py check-pr-text`, blocking) | agent lines in the PR title and body, again after every edit |
+| `tm.py doctor` | the same as `checks`, before the push (codes C3, C6, A2, A3, B3), and the identity the clone is set to commit as |
 | `sanitize` workflow | after the fact, for text GitHub lets anyone post (PR and issue bodies, comments, reviews, review comments, release notes): it removes the agent lines through the API |
 | `.claude/settings.json` + `.claude/hooks/no-agent-attribution.py` | in Claude Code, before the command runs: `git commit`/`tag`/`merge`/`notes`, `gh pr create|edit|comment|review|merge`, `gh issue create|edit|comment`, `gh release create|edit` and `gh api` whose text carries an attribution line (arguments, `-F`/`--body-file`/`--notes-file`/`--input` files), an agent identity (`--author`, `-c user.name=`, `GIT_AUTHOR_*=`, `git config user.name`) or an agent-named branch. The settings also turn Claude Code's own attribution off (`"attribution": {"commit": "", "pr": "", "sessionUrl": false}`, `"includeCoAuthoredBy": false`); a cloud session reads only the repo's own settings file, which is why it is in the repo |
 
