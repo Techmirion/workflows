@@ -96,15 +96,17 @@ Format rules (`scripts/tmflow/fmt.py`):
 
 ### Which runner
 
-`checks`, `checks-packages`, `pr-text`, `sanitize`, `assign-reviewers` and `cleanup` pick their runner:
-a private repo runs on the team's own runner (label `tm-ci`), a public one on GitHub's `ubuntu-latest`.
-The team runner is chosen only when the event says that the repo is private, so a public repo never
-lands on it. `release`, `release-pr` and `sync-dev` carry the key of the automation App and run on
-GitHub's runners.
+Every reusable workflow picks its runner. A public repo runs on GitHub's `ubuntu-latest`. A private repo
+runs on one of the team's two runners, chosen only when the event says that the repo is private, so a
+public repo never lands on them:
+
+- `tm-ci`: `checks`, `checks-packages`, `pr-text`, `sanitize`, `assign-reviewers` and `cleanup`.
+- `tm-release`: `release`, `release-pr` and `sync-dev`, which hold the key of the automation App.
+  Never give this label to a job that runs the code of a PR or installs packages with their scripts.
 
 A job that can write runs only the shared scripts, never a command of the repo or of a PR (a test
-checks it). What remains: `checks` runs the code of PRs and their packages on the same machine, as the
-same user, so bad code there could reach the token of a later job.
+checks it). What remains: `checks` runs the code of PRs and their packages on `tm-ci`, as the same
+user, so bad code there could reach the token of a later job on `tm-ci`.
 
 The team runner has no sudo and no apt, and its system is read-only: `sudo …`, `apt-get install` or
 `playwright install --with-deps` fail there. A repo that needs them opts out with one line, in the
