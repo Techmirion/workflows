@@ -149,14 +149,19 @@ def test_checks_block_on_pr_text_unless_the_caller_says_otherwise():
         assert on(doc)["workflow_call"]["inputs"]["block-on-pr-text"]["default"] is True
 
 
-def test_every_workflow_picks_the_team_runner_for_private_repos_only():
+def test_which_workflows_pick_the_team_runner():
     """tm-ci is for private repos: chosen only on `private == true`, so a missing value is not enough."""
+    picks = {"checks", "checks-packages", "pr-text", "sanitize", "assign-reviewers", "cleanup"}
     for name in REUSABLE:
         doc = load(WF / f"{name}.yml")
-        assert on(doc)["workflow_call"]["inputs"]["runs-on"]["default"] == "", name
+        default = on(doc)["workflow_call"]["inputs"]["runs-on"]["default"]
         for job in doc["jobs"].values():
-            assert job["runs-on"] == ("${{ inputs.runs-on || (github.event.repository.private == true "
-                                      "&& 'tm-ci' || 'ubuntu-latest') }}"), name
+            if name in picks:
+                assert default == ""
+                assert job["runs-on"] == ("${{ inputs.runs-on || (github.event.repository.private == true "
+                                          "&& 'tm-ci' || 'ubuntu-latest') }}")
+            else:  # these carry the key of the automation App
+                assert default.startswith("ubuntu-") and job["runs-on"] == "${{ inputs.runs-on }}"
     for path in ALL:
         for job in load(path)["jobs"].values():
             assert "tm-ci" not in str(job.get("with", "")), path

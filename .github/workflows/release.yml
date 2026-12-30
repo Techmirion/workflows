@@ -23,11 +23,9 @@ on:
         type: string
         default: v1
       runs-on:
-        description: >-
-          Runner label. Empty picks it: the team runner (tm-ci) for a private repo, ubuntu-latest for a
-          public one. `ubuntu-latest` opts a private repo out.
+        description: Runner label.
         type: string
-        default: ""
+        default: ubuntu-24.04
     secrets:
       AUTOMATION_APP_ID:
         description: Id (or client id) of the Techmirion automation App.
@@ -41,8 +39,7 @@ permissions: {}
 jobs:
   release:
     name: release
-    # The team runner only when GitHub says the repo is private; anything else, a missing value too, is GitHub's.
-    runs-on: ${{ inputs.runs-on || (github.event.repository.private == true && 'tm-ci' || 'ubuntu-latest') }}
+    runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 10
     permissions:
       contents: read
