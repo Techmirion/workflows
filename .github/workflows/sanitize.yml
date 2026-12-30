@@ -25,9 +25,11 @@ on:
         type: string
         default: v1
       runs-on:
-        description: Runner label.
+        description: >-
+          Runner label. Empty picks it: the team runner (tm-ci) for a private repo, ubuntu-latest for a
+          public one. `ubuntu-latest` opts a private repo out.
         type: string
-        default: ubuntu-24.04
+        default: ""
 
 permissions: {}
 
@@ -35,7 +37,8 @@ jobs:
   text:
     name: sanitize
     if: github.event_name != 'release' && github.actor != 'github-actions[bot]'
-    runs-on: ${{ inputs.runs-on }}
+    # The team runner only when GitHub says the repo is private; anything else, a missing value too, is GitHub's.
+    runs-on: ${{ inputs.runs-on || (github.event.repository.private == true && 'tm-ci' || 'ubuntu-latest') }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -63,7 +66,8 @@ jobs:
     # release notes get their own job and nothing else runs with it.
     name: sanitize release notes
     if: github.event_name == 'release' && github.actor != 'github-actions[bot]'
-    runs-on: ${{ inputs.runs-on }}
+    # The team runner only when GitHub says the repo is private; anything else, a missing value too, is GitHub's.
+    runs-on: ${{ inputs.runs-on || (github.event.repository.private == true && 'tm-ci' || 'ubuntu-latest') }}
     timeout-minutes: 5
     permissions:
       contents: write

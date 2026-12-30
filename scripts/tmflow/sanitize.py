@@ -17,8 +17,9 @@ It never loops on its own edit:
 from __future__ import annotations
 
 import json
-import re
-import subprocess
+import os
+import urllib.error
+import urllib.request
 
 from . import fmt
 
@@ -62,17 +63,29 @@ def target(event_name: str, event: dict, repo: str):
 
 
 def gh_api(method: str, path: str, payload: dict | None = None) -> dict:
-    """`gh api` with the token in GH_TOKEN. Raises ApiError with the HTTP status when it fails."""
-    argv = ["gh", "api", "-X", method, "-H", "Accept: application/vnd.github+json", path]
-    if payload is not None:
-        argv += ["--input", "-"]
-    p = subprocess.run(argv, input=json.dumps(payload) if payload is not None else None,
-                       capture_output=True, text=True)
-    if p.returncode != 0:
-        err = (p.stderr or p.stdout or "gh api failed").strip()
-        m = re.search(r"HTTP ([0-9]{3})", err)  # gh: `gh: Not Found (HTTP 404)`
-        raise ApiError(int(m.group(1)) if m else None, err.splitlines()[-1])
-    return json.loads(p.stdout) if p.stdout.strip() else {}
+    """The GitHub REST API with the token in GH_TOKEN; the team runner has no `gh`. Raises ApiError
+    with the HTTP status when it fails (None when GitHub was not reached)."""
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if not token:
+        raise ApiError(None, "no token: set GH_TOKEN")
+    base = (os.environ.get("GITHUB_API_URL") or "https://api.github.com").rstrip("/")
+    body = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(f"{base}/{path.lstrip('/')}", data=body, method=method, headers={
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "techmirion-workflows",
+        **({"Content-Type": "application/json"} if body is not None else {}),
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode(errors="replace")[:500]
+        raise ApiError(e.code, f"{method} {path}: HTTP {e.code} {detail}") from None
+    except OSError as e:  # URLError and timeouts
+        raise ApiError(None, f"{method} {path}: {e}") from None
+    return json.loads(raw) if raw.strip() else {}
 
 
 def sanitize_event(event_name: str, event: dict, repo: str, api=gh_api, dry_run: bool = False) -> dict:

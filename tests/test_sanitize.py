@@ -3,6 +3,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -101,35 +103,64 @@ def test_a_token_that_may_not_edit_is_a_warning_not_a_crash():
         sanitize.sanitize_event("pull_request", {"action": "opened", "pull_request": {"number": 7}}, "T/a", api=api)
 
 
-def _fake_gh(tmp_path, body):
-    """A `gh` that answers GET with `body` and records what it was sent."""
-    d = tmp_path / "bin"
-    d.mkdir()
-    log = tmp_path / "gh.log"
-    (tmp_path / "body.json").write_text(json.dumps({"body": body}))
-    (d / "gh").write_text(
-        "#!/bin/sh\n"
-        f"echo \"$*\" >> {log}\n"
-        "case \"$*\" in\n"
-        f"  *'-X GET'*) cat {tmp_path / 'body.json'} ;;\n"
-        f"  *) cat > {tmp_path / 'sent.json'}; echo '{{}}' ;;\n"
-        "esac\n")
-    (d / "gh").chmod(0o755)
-    return d, log
+@pytest.fixture
+def github(monkeypatch):
+    """A GitHub API on 127.0.0.1: GET answers `body`, everything it was asked is in `calls`."""
+    class Handler(BaseHTTPRequestHandler):
+        def answer(self):
+            sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            srv = self.server
+            srv.calls.append((self.command, self.path, self.headers["Authorization"], json.loads(sent) if sent else None))
+            self.send_response(srv.status)
+            self.end_headers()
+            self.wfile.write(json.dumps({"body": srv.body} if srv.status == 200 else {"message": "no"}).encode())
+
+        do_GET = do_PATCH = do_PUT = answer
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    srv.calls, srv.body, srv.status = [], SIGNED, 200
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setenv("GITHUB_API_URL", f"http://127.0.0.1:{srv.server_port}")
+    monkeypatch.setenv("GH_TOKEN", "t")
+    yield srv
+    srv.shutdown()
+    srv.server_close()
 
 
-def test_cli_edits_through_gh(tmp_path):
-    d, log = _fake_gh(tmp_path, SIGNED)
+def test_cli_edits_without_gh_on_the_path(tmp_path, github):
+    """The team runner has no `gh`: the script talks to the API itself."""
     ev = tmp_path / "event.json"
     ev.write_text(json.dumps({"action": "created", "issue": {"number": 8}, "comment": {"id": 99}}))
     summary = tmp_path / "summary.md"
     p = subprocess.run([sys.executable, str(ROOT / "scripts" / "tm.py"), "sanitize", "--event", str(ev),
                         "--event-name", "issue_comment", "--repo", "T/a"], capture_output=True, text=True,
-                       env={**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "GITHUB_STEP_SUMMARY": str(summary)})
+                       env={**os.environ, "PATH": str(tmp_path), "GITHUB_STEP_SUMMARY": str(summary)})
     assert p.returncode == 0, p.stderr
-    assert json.loads((tmp_path / "sent.json").read_text()) == {"body": CLEAN}
-    assert "-X PATCH" in log.read_text() and "repos/T/a/issues/comments/99" in log.read_text()
+    path = "/repos/T/a/issues/comments/99"
+    assert github.calls == [("GET", path, "Bearer t", None), ("PATCH", path, "Bearer t", {"body": CLEAN})]
     assert "edited" in summary.read_text() and "removed" in summary.read_text()
+
+
+def test_gh_api_reports_the_http_status(github):
+    github.status = 403
+    with pytest.raises(sanitize.ApiError) as e:
+        sanitize.gh_api("GET", "repos/T/a/pulls/7")
+    assert e.value.status == 403 and "HTTP 403" in str(e.value)
+
+
+def test_gh_api_without_a_token_or_an_answer(monkeypatch):
+    monkeypatch.setenv("GITHUB_API_URL", "http://127.0.0.1:9")  # nothing listens there
+    monkeypatch.setenv("GH_TOKEN", "t")
+    with pytest.raises(sanitize.ApiError) as e:
+        sanitize.gh_api("GET", "repos/T/a/pulls/7")
+    assert e.value.status is None
+    monkeypatch.delenv("GH_TOKEN")
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    with pytest.raises(sanitize.ApiError, match="no token"):
+        sanitize.gh_api("GET", "repos/T/a/pulls/7")
 
 
 def test_cli_strip_attribution(tmp_path):
