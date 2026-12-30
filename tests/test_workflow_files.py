@@ -149,22 +149,21 @@ def test_checks_block_on_pr_text_unless_the_caller_says_otherwise():
         assert on(doc)["workflow_call"]["inputs"]["block-on-pr-text"]["default"] is True
 
 
-def test_which_workflows_pick_the_team_runner():
-    """tm-ci is for private repos: chosen only on `private == true`, so a missing value is not enough."""
-    picks = {"checks", "checks-packages", "pr-text", "sanitize", "assign-reviewers", "cleanup"}
+def test_private_repos_run_on_our_runners():
+    """Chosen only on `private == true`, so a missing value is not enough. The jobs with the key of the
+    automation App go to tm-release, which never runs the code of a PR; the others go to tm-ci."""
+    app_key = {"release", "release-pr", "sync-dev"}
     for name in REUSABLE:
         doc = load(WF / f"{name}.yml")
-        default = on(doc)["workflow_call"]["inputs"]["runs-on"]["default"]
+        assert on(doc)["workflow_call"]["inputs"]["runs-on"]["default"] == "", name
+        label = "tm-release" if name in app_key else "tm-ci"
+        assert ("AUTOMATION_APP_KEY" in (WF / f"{name}.yml").read_text()) == (name in app_key), name
         for job in doc["jobs"].values():
-            if name in picks:
-                assert default == ""
-                assert job["runs-on"] == ("${{ inputs.runs-on || (github.event.repository.private == true "
-                                          "&& 'tm-ci' || 'ubuntu-latest') }}")
-            else:  # these carry the key of the automation App
-                assert default.startswith("ubuntu-") and job["runs-on"] == "${{ inputs.runs-on }}"
+            assert job["runs-on"] == ("${{ inputs.runs-on || (github.event.repository.private == true "
+                                      f"&& '{label}' || 'ubuntu-latest') }}}}"), name
     for path in ALL:
         for job in load(path)["jobs"].values():
-            assert "tm-ci" not in str(job.get("with", "")), path
+            assert "tm-" not in str(job.get("with", "")), path
 
 
 def test_a_job_that_can_write_never_runs_code_of_the_repo():
