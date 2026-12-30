@@ -149,9 +149,9 @@ def test_checks_block_on_pr_text_unless_the_caller_says_otherwise():
         assert on(doc)["workflow_call"]["inputs"]["block-on-pr-text"]["default"] is True
 
 
-def test_only_the_checks_may_run_on_the_team_runner():
+def test_which_workflows_pick_the_team_runner():
     """tm-ci is for private repos: chosen only on `private == true`, so a missing value is not enough."""
-    picks = {"checks", "checks-packages", "pr-text"}
+    picks = {"checks", "checks-packages", "pr-text", "sanitize", "assign-reviewers", "cleanup"}
     for name in REUSABLE:
         doc = load(WF / f"{name}.yml")
         default = on(doc)["workflow_call"]["inputs"]["runs-on"]["default"]
@@ -160,11 +160,30 @@ def test_only_the_checks_may_run_on_the_team_runner():
                 assert default == ""
                 assert job["runs-on"] == ("${{ inputs.runs-on || (github.event.repository.private == true "
                                           "&& 'tm-ci' || 'ubuntu-latest') }}")
-            else:  # these carry secrets or write to the repo
+            else:  # these carry the key of the automation App
                 assert default.startswith("ubuntu-") and job["runs-on"] == "${{ inputs.runs-on }}"
     for path in ALL:
         for job in load(path)["jobs"].values():
             assert "tm-ci" not in str(job.get("with", "")), path
+
+
+def test_a_job_that_can_write_never_runs_code_of_the_repo():
+    """Every workflow except checks holds a token that writes. On the team runner that is acceptable only
+    because these jobs run the shared scripts and nothing else: no command of the repo or of a PR."""
+    for name in REUSABLE:
+        if name in ("checks", "checks-packages"):
+            continue
+        for job in load(WF / f"{name}.yml")["jobs"].values():
+            for st in job["steps"]:
+                if st.get("uses", "").startswith("actions/checkout@"):
+                    assert st["with"]["persist-credentials"] is False, name
+                    assert "pull_request" not in str(st["with"]), name  # never the head of a PR
+                elif "uses" in st:
+                    assert st["uses"].startswith("actions/create-github-app-token@"), name
+                else:
+                    assert "working-directory" not in st, name
+                    commands = [l for l in st["run"].splitlines() if re.search(r"\b(python3|sh|bash|npm|npx|node|make)\b", l)]
+                    assert all(l.strip().startswith("python3 wf/scripts/tm.py ") for l in commands), name
 
 
 def test_checks_templates_say_how_to_opt_out_of_the_team_runner():
